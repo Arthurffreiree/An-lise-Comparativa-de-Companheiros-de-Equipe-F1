@@ -2,9 +2,9 @@
 
 Projeto de análise de telemetria da Fórmula 1 para estudar curvas, padrões de
 pilotagem e, futuramente, prever diferenças de desempenho entre companheiros de
-equipe. **Esta versão implementa apenas coleta, armazenamento e cache.** Seleção,
-limpeza e filtragem de voltas, engenharia de atributos e modelos de Machine
-Learning serão etapas posteriores.
+equipe. Esta versão implementa **coleta, armazenamento, cache e preparação local
+das voltas de classificação**. Processamento de telemetria, engenharia de
+atributos e modelos de Machine Learning serão etapas posteriores.
 
 ## Instalação
 
@@ -70,8 +70,8 @@ calendário FastF1, excluindo testes de pré-temporada. Ele não habilita teleme
 
 Com `--telemetry --drivers HAM LEC`, são persistidas apenas as voltas desses
 pilotos. Números também são aceitos, por exemplo `--drivers 44 16`. **Usar
-`--telemetry` sem `--drivers` solicita explicitamente todos os pilotos.** Não há
-filtros de pista seca, validade, `IsAccurate`, push laps ou melhor volta.
+`--telemetry` sem `--drivers` solicita explicitamente todos os pilotos.** Na coleta
+não há filtros de pista seca, validade, `IsAccurate`, push laps ou melhor volta.
 
 O FastF1 baixa os fluxos de telemetria da sessão inteira quando `telemetry=True`;
 o filtro de pilotos limita os arquivos do dataset, não os downloads da API.
@@ -93,7 +93,7 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   │   ├── telemetry/
 │   │   ├── circuits/
 │   │   └── manifest.json
-│   ├── processed/                  # reservado para etapas futuras
+│   ├── processed/laps/             # voltas de Q com flags e motivos
 │   └── features/                   # reservado para etapas futuras
 ├── logs/                           # criado automaticamente, ignorado pelo Git
 ├── src/f1_analysis/
@@ -105,21 +105,27 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   │   ├── circuit_collector.py
 │   │   ├── pipeline.py
 │   │   └── manifest.py
+│   ├── processing/
+│   │   ├── __init__.py
+│   │   ├── qualifying_laps.py
+│   │   └── cli.py
 │   ├── config/settings.py
 │   └── utils/
 │       ├── paths.py
 │       ├── storage.py
 │       └── logging.py
 ├── scripts/
-│   └── collect_data.py
+│   ├── collect_data.py
+│   └── process_qualifying.py
 ├── .gitignore
 ├── .python-version
 ├── README.md
 └── pyproject.toml
 ```
 
-As pastas de dados são materializadas na primeira coleta, inclusive `processed/`
-e `features/`, que permanecem vazias nesta etapa. Não precisam de `.gitkeep`.
+As pastas de dados são materializadas na primeira coleta. O processamento grava
+seus arquivos em `processed/`; `features/` permanece reservada para uma etapa
+futura. Não precisam de `.gitkeep`.
 
 `config/settings.py` centraliza `PROJECT_ROOT`, `DATA_DIR`, `RAW_DATA_DIR`,
 `PROCESSED_DATA_DIR`, `FEATURES_DATA_DIR`, `FASTF1_CACHE_DIR` e `LOG_DIR` usando
@@ -232,8 +238,8 @@ todas as colunas de `corners`, incluindo `Number`, `Letter`, `X`, `Y`, `Angle` e
 
 `Distance` dos marcadores é estimada internamente pelo FastF1 quando há
 telemetria carregada; sem ela, normalmente fica nula. A API pública usa uma
-volta de referência internamente para essa anotação. O projeto não implementa
-seleção analítica de voltas nem detecção de curvas. Os marcadores são dados
+volta de referência internamente para essa anotação. O coletor de circuito não
+usa a seleção de push laps nem implementa detecção de curvas. Os marcadores são dados
 manuais do MultiViewer, com precisão limitada para fins de visualização
 ([fonte oficial](https://github.com/theOehrly/Fast-F1/blob/v3.8.3/fastf1/mvapi/data.py)).
 
@@ -292,6 +298,223 @@ de GPs ou regras de disponibilidade hardcoded.
 Dados, cache, logs, ambiente virtual e arquivos de ferramentas são ignorados
 pelo Git. Faça backup do dataset persistente conforme as necessidades da pesquisa.
 
+## Processamento de classificação
+
+O módulo `processing/qualifying_laps.py` lê exclusivamente os Parquets locais de
+**Q**. Não carrega sessões FastF1, não acessa a rede ou o cache e não lê telemetria.
+Todos os arquivos e o manifesto de `data/raw/` permanecem intactos.
+
+```text
+Entrada: data/raw/laps/season=2024/round=16/Q/laps.parquet
+Saída:   data/processed/laps/season=2024/round=16/Q/qualifying_laps.parquet
+```
+
+**Todas as linhas e colunas originais são preservadas**, incluindo `Driver`,
+`DriverNumber`, `Team`, `TrackStatus` e durações como `LapTime`. As decisões são
+acrescentadas em novas colunas; não são removidas voltas lentas ou inválidas.
+
+### Execução local
+
+Comandos de uma linha na raiz do projeto:
+
+```bash
+python scripts/process_qualifying.py --season 2024 --round 16
+python scripts/process_qualifying.py --season 2024 --round 16 --push-threshold 1.02
+python scripts/process_qualifying.py --season 2024 --round 16 --force
+python scripts/process_qualifying.py --season 2024 --all
+python scripts/process_qualifying.py --help
+```
+
+Também funciona `python -m f1_analysis.processing.cli`. `--round` e `--all` são
+mutuamente exclusivos; o processamento não possui `--event` ou `--session`.
+`--all` descobre apenas rounds com `Q/laps.parquet` local, continua após falhas
+individuais e registra os rounds processados, ignorados e com falha. Nenhum GP
+ausente é baixado. Uma temporada sem raw local registra um aviso e retorna `0`.
+Os códigos de saída são `0` para sucesso/skip, `1` para falhas e `2` para argumentos
+inválidos. `--project-root` e `F1_ANALYSIS_ROOT` seguem a configuração da coleta.
+
+Se a saída já existe, `force=False` faz skip. `--force` regenera apenas o arquivo
+processed com escrita atômica. Alterações de threshold, regras ou metadados
+exigem `--force`; o skip reutiliza as decisões e o threshold já salvos. Não há
+atualização do manifesto raw. Logs e resumo reutilizam `logs/collection.log`,
+identificados pelo módulo `f1_analysis.processing`.
+
+### Identificação temporal de Q1/Q2/Q3
+
+**O raw atual de Monza 2024 não contém os limites de Q1/Q2/Q3.** Os tempos das
+voltas e a data programada da sessão não bastam para distingui-los com segurança.
+Por isso, nessa entrada, `QualifyingSegment` fica nulo para todas as voltas,
+`IsValidForAnalysis` e `IsPushLap` ficam falsos, e o motivo inclui
+`unknown_qualifying_segment`. Isso não significa que todas as voltas foram ruins;
+significa que falta um dado necessário à seleção. `IsBasicValid` permite auditar
+as voltas que passaram pelos critérios básicos mesmo nessa situação.
+
+O processador já aceita um campo opcional `qualifying_segments` no `session.json`
+da mesma sessão. Seu contrato é uma lista de objetos com:
+
+| Campo | Conteúdo exigido |
+| --- | --- |
+| `segment` | Rótulo explícito `Q1`, `Q2` ou `Q3` |
+| `start` | Duração textual real de início, no relógio de `LapStartTime` |
+| `end` | Duração textual real de encerramento, no mesmo relógio |
+
+As durações podem usar ISO 8601 ou o formato de `pandas.Timedelta`; não são
+horários UTC, nem minutos desde a data programada. O intervalo é `[start, end)`.
+A atribuição usa `LapStartTime`; em out laps usa `PitOutTime`, pois o início
+registrado da volta pode ainda estar nos boxes durante o segmento anterior.
+Uma volta iniciada antes do encerramento pode terminar depois dele.
+
+Os intervalos devem ter duração positiva, estar em ordem e não se sobrepor.
+Podem existir vários intervalos com o mesmo rótulo para representar suspensões
+e reinícios. Metadados inválidos geram aviso e deixam os segmentos desconhecidos.
+Voltas fora dos intervalos, com tempo ausente ou incoerente também ficam sem
+segmento. Não são usadas a ordem das voltas, pausas inferidas ou durações fixas.
+
+**A coleta não foi alterada para preencher esse campo nesta tarefa.** Para tornar
+o raw autossuficiente, será necessário persistir os limites efetivos, rotulados,
+de cada segmento no relógio da sessão. A fonte deve conservar as transições de
+`session.session_status` (`Time`/`Status`, inclusive `Aborted`, reinícios e
+encerramentos) e a identificação dos segmentos do timing. No FastF1 3.8.3,
+`Laps.split_qualifying_sessions()` prefere os limites extraídos do timing e tem
+tratamento específico para reinícios após bandeira vermelha
+([implementação oficial](https://github.com/theOehrly/Fast-F1/blob/v3.8.3/fastf1/core.py)).
+Não preencha os limites por estimativa nem edite o raw manualmente para simular
+essa informação.
+
+### Validade e bandeiras
+
+`IsBasicValid` exige tempo positivo, piloto identificado, `Deleted=False`,
+`IsAccurate=True`, ausência de entrada/saída dos boxes e status de pista conhecido
+sem bandeiras anormais. Os motivos acumulam-se, separados por `;`:
+
+| Evidência | Motivo |
+| --- | --- |
+| `Deleted=True`; valor desconhecido | `deleted`; `unknown_deleted_status` |
+| `IsAccurate=False`; valor desconhecido | `inaccurate`; `unknown_accuracy` |
+| `PitInTime` / `PitOutTime` presentes | `in_lap` / `out_lap` |
+| Coluna de boxes ausente | `missing_pit_in_data` / `missing_pit_out_data` |
+| `LapTime` nulo / não positivo | `missing_lap_time` / `nonpositive_lap_time` |
+| `FastF1Generated=True` | `generated_lap` |
+| Número e sigla do piloto ausentes | `missing_driver` |
+| `TrackStatus` contém `2` / `4` / `5` / `6` ou `7` | `yellow_flag` / `safety_car` / `red_flag` / `vsc` |
+| Status ausente ou contém código sem semântica conhecida | `unknown_track_status` |
+
+O código `1` significa pista liberada; `7` ainda indica VSC terminando. O código
+`3` tem significado não documentado e fica desconhecido. Valores combinados,
+como `12`, são tratados por todos os códigos presentes; `67` gera um único
+motivo `vsc`. O mapeamento foi conferido no FastF1 3.8.3
+([fonte oficial](https://github.com/theOehrly/Fast-F1/blob/v3.8.3/fastf1/_api.py)).
+O status agregado da volta não informa o setor afetado nem o impacto exato;
+a exclusão da análise principal é conservadora.
+
+`IsValidForAnalysis` acrescenta às condições básicas **segmento conhecido e
+condição DRY**. As demais exclusões são `unknown_qualifying_segment`, `wet_track`
+e `unknown_track_condition`. Uma volta válida fora do threshold continua válida;
+não recebe motivo de exclusão apenas por ser mais lenta.
+
+### Condição de pista
+
+- `SOFT`, `MEDIUM` e `HARD` são classificados como `DRY` por evidência do uso de
+  slicks conhecidos. Isso é uma inferência operacional, não uma medição da pista.
+- `INTERMEDIATE` e `WET` são classificados como `WET`.
+- `Rainfall=True`, quando já presente na linha raw, prevalece e classifica como
+  `WET`, mesmo com slicks. `Rainfall=False` sozinho não comprova pista seca.
+- Compostos ausentes, desconhecidos ou fora da lista ficam `UNKNOWN`, salvo
+  evidência de chuva. Isso inclui `UNKNOWN`, `TEST_UNKNOWN` e nomes históricos
+  ainda não mapeados. Não são interpretados como secos por exclusão de `WET`.
+
+`TrackConditionSource` registra a evidência usada. O raw atual não tem `Rainfall`
+nem weather persistido; a inferência por slicks gera aviso. Slicks podem ser usados
+em condições de transição, então essa classificação deve ser revista quando
+houver informação meteorológica confiável. Não há coleta ou alinhamento de weather
+nesta etapa.
+
+### Push laps e auditoria
+
+Depois da validade e da condição seca, calcula-se a menor `LapTime` por piloto
+(preferindo `DriverNumber`, com sigla como alternativa) e segmento. Voltas
+deletadas, sob bandeiras, com boxes ou condição desconhecida nunca definem essa
+referência.
+
+```text
+IsPushLap = IsValidForAnalysis e LapTime <= BestLapTimeInSegment × threshold
+LapTimeRatioToBest = LapTime / BestLapTimeInSegment
+```
+
+O padrão é `PUSH_LAP_THRESHOLD = 1.02`: uma referência de 90 s permite até 91,8 s,
+inclusive. Pode haver várias push laps do mesmo piloto no mesmo segmento.
+**102% é um parâmetro inicial de pesquisa, a ser avaliado metodologicamente no
+TCC, não uma verdade universal.** A CLI aceita multiplicadores finitos `>= 1`.
+
+| Coluna nova | Significado / tipo |
+| --- | --- |
+| `QualifyingSegment` | `Q1`/`Q2`/`Q3` ou nulo; string |
+| `QualifyingSegmentSource` | `session_metadata` ou `unknown`; string |
+| `TrackCondition` | `DRY`, `WET` ou `UNKNOWN`; string |
+| `TrackConditionSource` | Evidência de composto/chuva, ou `unknown`; string |
+| `IsBasicValid` | Passou pelos critérios básicos; booleano |
+| `IsValidForAnalysis` | Candidata válida, seca e com segmento conhecido; booleano |
+| `IsPushLap` | Candidata dentro do threshold; booleano |
+| `ExclusionReason` | Todos os motivos de invalidade, ou string vazia |
+| `BestLapTimeInSegment` | Melhor candidata do piloto/segmento; duração ou nulo |
+| `LapTimeRatioToBest` | Razão para candidatas válidas; número anulável |
+| `PushLapThreshold` | Multiplicador efetivamente utilizado; número |
+
+`BestLapTimeInSegment` também pode aparecer nas linhas inválidas do mesmo grupo
+para auditoria; `LapTimeRatioToBest` fica nulo nessas linhas. Assim, uma volta
+deletada mais rápida não gera um ratio abaixo de 1 no conjunto de candidatas.
+Grupos sem candidatas e segmentos desconhecidos têm referência nula.
+
+Checks em runtime impedem ratio abaixo de 1 nas candidatas (tolerância `1e-9`),
+push sem validade/segmento/condição seca e candidatas sem referência. Tipos
+temporais incompatíveis causam erro explícito; `LapTime` original não vira string.
+Não há testes automatizados.
+
+O retorno de `process_qualifying_event` e os logs incluem status, caminho, total
+de voltas, válidas básicas, válidas/inválidas para análise, push laps, contagens
+de Q1/Q2/Q3/desconhecido, condição de pista, motivos e threshold salvo.
+
+```python
+from f1_analysis.processing.qualifying_laps import process_qualifying_event
+
+summary = process_qualifying_event(2024, 16, push_threshold=1.02)
+
+# A seleção física fica para o consumidor; o Parquet preserva todas as linhas.
+import pandas as pd
+
+laps = pd.read_parquet(summary["path"])
+push_laps = laps.loc[laps["IsPushLap"]]
+```
+
+Enquanto os limites de Q não estiverem persistidos, a saída serve para auditoria
+e preparação, mas ainda não fornece push laps para o alinhamento espacial da
+telemetria. Essa próxima etapa não foi implementada.
+
+### Validação manual em Monza 2024, round 16, Q
+
+A execução com o raw atual preservou as 276 voltas e as 31 colunas originais,
+incluindo valores e tipos. Encontrou 80 voltas com validade básica, mas todas as
+276 ficaram inválidas para análise por falta de segmento conhecido: Q1/Q2/Q3 =
+0/0/0, desconhecido = 276, push = 0. As 276 foram classificadas como DRY por
+composto SOFT, sem confirmação meteorológica. Os motivos, que podem se sobrepor,
+incluíram `inaccurate` (184), `in_lap` (92), `out_lap` (92), `missing_lap_time`
+(100), `yellow_flag` (24), `deleted` (2) e `unknown_qualifying_segment` (276).
+
+O Parquet foi salvo, a segunda execução fez skip preservando bytes/timestamp,
+e `--force` regravou o arquivo com o mesmo conteúdo tabular. `--all` encontrou
+somente esse round local. Nenhuma volta inválida foi marcada como push.
+
+Uma conferência adicional **somente em memória** forneceu ao processador os
+horários reais de `Started`/`Finished` já existentes no cache local de Monza,
+cuja sequência foi inspecionada e não tinha suspensões. Não foram copiados para
+raw ou processed e o processador não passou a depender do cache. Com esses
+metadados, a distribuição foi Q1 = 119, Q2 = 89, Q3 = 53 e desconhecido = 15
+(voltas iniciadas fora dos intervalos). Houve 80 candidatas e 75 push laps;
+5 voltas continuaram válidas sem serem push. As melhores voltas dos 45 grupos
+piloto/segmento tiveram ratio `1.0`. HAM/RUS/LEC/VER tiveram respectivamente
+5/5/7/5 push laps nessa conferência. Esses números **não são o conteúdo do
+Parquet salvo**, que conserva a limitação do raw atual.
+
 ## Uso por Python
 
 ```python
@@ -313,4 +536,5 @@ arquivo ao usar a biblioteca diretamente, chame
 `configure_logging(Settings())`, de `f1_analysis.utils.logging` e
 `f1_analysis.config.settings`.
 
-A próxima etapa será **seleção, limpeza e filtragem das voltas de classificação**.
+A próxima etapa, após disponibilizar os limites de Q1/Q2/Q3, será o
+**processamento e alinhamento espacial da telemetria das push laps**.
