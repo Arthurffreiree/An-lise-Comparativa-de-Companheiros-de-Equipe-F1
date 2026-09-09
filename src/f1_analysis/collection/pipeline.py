@@ -9,6 +9,7 @@ import pandas as pd
 from f1_analysis.collection.circuit_collector import circuit_artifact_is_complete, collect_circuit
 from f1_analysis.collection.lap_collector import collect_laps
 from f1_analysis.collection.manifest import find_local_key, record_attempt, utc_now
+from f1_analysis.collection.qualifying_segments import has_qualifying_segments
 from f1_analysis.collection.session_collector import (
     collect_session_metadata,
     configure_cache,
@@ -41,6 +42,11 @@ def local_outputs_complete(
             circuit_path(key, settings),
         )
     ):
+        return False
+    if key.session == "Q" and not has_qualifying_segments(read_json(session_path(key, settings))):
+        logger.info(
+            "Qualifying boundaries missing or invalid; loading laps/status to enrich metadata"
+        )
         return False
     if not circuit_artifact_is_complete(circuit_path(key, settings)):
         if telemetry:

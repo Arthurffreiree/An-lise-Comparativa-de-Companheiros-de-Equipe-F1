@@ -104,6 +104,7 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   ├── cli.py
 │   ├── collection/
 │   │   ├── session_collector.py
+│   │   ├── qualifying_segments.py
 │   │   ├── lap_collector.py
 │   │   ├── telemetry_collector.py
 │   │   ├── circuit_collector.py
@@ -167,7 +168,8 @@ data/raw/manifest.json
 
 Com `force=False`, os coletores reutilizam arquivos existentes; o circuito pode
 ser completado automaticamente conforme a regra de `Distance` descrita abaixo.
-Antes de carregar uma sessão, o pipeline verifica os artefatos básicos e, quando solicitada,
+Antes de carregar uma sessão, o pipeline verifica os artefatos básicos, os
+limites de classificação para `Q` e, quando solicitada,
 a existência de arquivos de todas as voltas dos pilotos escolhidos. Uma coleta
 completa é ignorada sem chamar `get_session`/`Session.load`. Nomes previamente
 resolvidos, local e nome oficial são lembrados no manifesto; uma grafia nova ou
@@ -176,8 +178,9 @@ consulta o calendário com cache.
 
 `--force` regenera os artefatos solicitados **mantendo o cache FastF1 ativo**.
 Não significa forçar novos downloads nem remover arquivos de outros pilotos.
-Artefatos ausentes são tentados novamente. A atualização automática de `Distance`
-do circuito é a única exceção à preservação dos arquivos existentes sem `--force`.
+Artefatos ausentes são tentados novamente. Sem `--force`, são permitidos o
+complemento de `Distance` do circuito e o enriquecimento do `session.json` de Q
+com limites ausentes ou inválidos, conforme as regras de cada artefato.
 
 JSON e Parquet são escritos em arquivo temporário no mesmo diretório e depois
 substituídos atomicamente. Uma falha de escrita preserva a versão anterior. Não
@@ -345,22 +348,18 @@ identificados pelo módulo `f1_analysis.processing`.
 
 ### Identificação temporal de Q1/Q2/Q3
 
-**O raw atual de Monza 2024 não contém os limites de Q1/Q2/Q3.** Os tempos das
-voltas e a data programada da sessão não bastam para distingui-los com segurança.
-Por isso, nessa entrada, `QualifyingSegment` fica nulo para todas as voltas,
-`IsValidForAnalysis` e `IsPushLap` ficam falsos, e o motivo inclui
-`unknown_qualifying_segment`. Isso não significa que todas as voltas foram ruins;
-significa que falta um dado necessário à seleção. `IsBasicValid` permite auditar
-as voltas que passaram pelos critérios básicos mesmo nessa situação.
+A coleta de **Q / Qualifying** persiste `qualifying_segments` em
+`data/raw/sessions/season=YYYY/round=RR/Q/session.json`. A extração ocorre durante
+o carregamento normal de voltas e status, sem exigir `--telemetry`. Não altera
+FP1/FP2/FP3, Race, Sprint ou Sprint Qualifying.
 
-O processador já aceita um campo opcional `qualifying_segments` no `session.json`
-da mesma sessão. Seu contrato é uma lista de objetos com:
+O contrato consumido pelo processador continua sendo uma lista de objetos com:
 
 | Campo | Conteúdo exigido |
 | --- | --- |
 | `segment` | Rótulo explícito `Q1`, `Q2` ou `Q3` |
-| `start` | Duração textual real de início, no relógio de `LapStartTime` |
-| `end` | Duração textual real de encerramento, no mesmo relógio |
+| `start` | Corte de início, como duração textual no relógio de `LapStartTime` |
+| `end` | Corte final exclusivo, como duração textual no mesmo relógio |
 
 As durações podem usar ISO 8601 ou o formato de `pandas.Timedelta`; não são
 horários UTC, nem minutos desde a data programada. O intervalo é `[start, end)`.
@@ -368,22 +367,67 @@ A atribuição usa `LapStartTime`; em out laps usa `PitOutTime`, pois o início
 registrado da volta pode ainda estar nos boxes durante o segmento anterior.
 Uma volta iniciada antes do encerramento pode terminar depois dele.
 
-Os intervalos devem ter duração positiva, estar em ordem e não se sobrepor.
-Podem existir vários intervalos com o mesmo rótulo para representar suspensões
-e reinícios. Metadados inválidos geram aviso e deixam os segmentos desconhecidos.
-Voltas fora dos intervalos, com tempo ausente ou incoerente também ficam sem
-segmento. Não são usadas a ordem das voltas, pausas inferidas ou durações fixas.
+`collection/qualifying_segments.py` concentra a extração e a validação:
 
-**A coleta não foi alterada para preencher esse campo nesta tarefa.** Para tornar
-o raw autossuficiente, será necessário persistir os limites efetivos, rotulados,
-de cada segmento no relógio da sessão. A fonte deve conservar as transições de
-`session.session_status` (`Time`/`Status`, inclusive `Aborted`, reinícios e
-encerramentos) e a identificação dos segmentos do timing. No FastF1 3.8.3,
-`Laps.split_qualifying_sessions()` prefere os limites extraídos do timing e tem
-tratamento específico para reinícios após bandeira vermelha
-([implementação oficial](https://github.com/theOehrly/Fast-F1/blob/v3.8.3/fastf1/core.py)).
-Não preencha os limites por estimativa nem edite o raw manualmente para simular
-essa informação.
+- **`timing_split_times`**: fonte preferida por
+  `Laps.split_qualifying_sessions()`. O único acesso privado,
+  `session._session_split_times`, fica em `_timing_starts()`, documentado para
+  FastF1 3.8.3. O parser usa o contador de segmentos em `BestLapTimes` para
+  produzir cortes **aproximados** de Q2/Q3 e define a origem de Q1 como zero.
+  São valores efetivamente produzidos pelo timing para particionar voltas;
+  não representam necessariamente o instante de pista liberada (`Started`).
+  A sentinela interna de um dia indica segmento ausente e não é exportada.
+- **`session_status`**: fallback quando o timing está ausente, inválido ou
+  omite segmentos observados numa sequência confiável de status. Cada `Started`
+  abre um novo segmento, exceto o reinício após `Aborted`, que continua o mesmo.
+  `Finished` encerra esse estado: `Aborted → Finished → Started` permite o
+  segmento seguinte. Transições ambíguas no fallback geram indisponibilidade.
+- Cada intervalo termina no início do próximo; o último termina no último
+  timestamp do status, como no FastF1. Exigimos um último status de encerramento
+  ou interrupção (`Finished`, `Finalised`, `Ends` ou `Aborted`). As pausas e
+  voltas de retorno após a bandeirada permanecem no intervalo do segmento.
+  Um restart fica dentro de um único intervalo com o mesmo rótulo. O contrato
+  também aceita múltiplos intervalos do mesmo segmento, se necessários no futuro.
+
+Referências inspecionadas: [split_qualifying_sessions no FastF1 3.8.3](https://github.com/theOehrly/Fast-F1/blob/v3.8.3/fastf1/core.py)
+e [parser de timing](https://github.com/theOehrly/Fast-F1/blob/v3.8.3/fastf1/_api.py).
+Nenhum horário é estimado por duração regulamentar, ordem das voltas ou gaps.
+Os limites não usam UTC, horário local ou `SessionDate`.
+
+`qualifying_segments_source` registra a fonte. Também são salvos
+`session_status`, somente com pares `time`/`status`, e
+`qualifying_segments_collected_at` / `qualifying_segments_fastf1_version`, para
+auditar a atualização sem perder a proveniência dos metadados originais.
+
+Intervalos precisam ter duração positiva, estar em ordem e não se sobrepor.
+Sessões canceladas ou interrompidas podem produzir apenas um ou dois segmentos;
+nunca são fabricados três. Sem status utilizável, encerramento observado ou
+fonte confiável de rótulos, são salvos `qualifying_segments: []` e fonte
+`unavailable`, com aviso. Um histórico truncado que omita completamente um
+segmento pode ser impossível de detectar; o fallback depende da integridade
+das transições recebidas. Voltas fora dos intervalos, com tempo ausente ou
+incoerente continuam desconhecidas no processamento.
+
+Uma nova coleta de Q detecta JSON antigo sem limites, lista vazia, intervalos
+inválidos ou fonte ausente e carrega a sessão para tentar completar esses campos,
+mesmo com `force=False`. Nesse enriquecimento, os demais campos do JSON e os
+Parquets existentes são preservados. Com limites válidos e fonte registrada,
+o skip normal volta a funcionar sem `get_session`/`Session.load`. Não exigimos
+três segmentos para o skip, pois uma sessão pode ter sido cancelada. Dados
+indisponíveis permitem novas tentativas; para revisar intervalos já aceitos
+após correções na fonte, use `--force`. Uma extração indisponível não apaga
+limites válidos anteriores, inclusive com `--force`.
+
+Depois da coleta, reprocessar continua sendo uma operação **inteiramente local**:
+
+```bash
+python scripts/collect_data.py --season 2024 --round 16 --session Q
+python scripts/process_qualifying.py --season 2024 --round 16 --force
+```
+
+Se a coleta não conseguir obter os limites, o processador preserva a regra atual:
+segmentos nulos, `unknown_qualifying_segment` e nenhuma candidata/push lap.
+`IsBasicValid` continua disponível para auditoria.
 
 ### Validade e bandeiras
 
@@ -490,34 +534,67 @@ laps = pd.read_parquet(summary["path"])
 push_laps = laps.loc[laps["IsPushLap"]]
 ```
 
-Enquanto os limites de Q não estiverem persistidos, a saída serve para auditoria
-e preparação, mas ainda não fornece push laps para o alinhamento espacial da
-telemetria. Essa próxima etapa não foi implementada.
+Com limites persistidos e candidatas válidas, a saída identifica as push laps
+por piloto e número de volta. Ela já permite planejar uma coleta de telemetria
+somente dessas voltas; essa coleta seletiva e o processamento espacial permanecem
+etapas futuras.
 
 ### Validação manual em Monza 2024, round 16, Q
 
-A execução com o raw atual preservou as 276 voltas e as 31 colunas originais,
-incluindo valores e tipos. Encontrou 80 voltas com validade básica, mas todas as
-276 ficaram inválidas para análise por falta de segmento conhecido: Q1/Q2/Q3 =
-0/0/0, desconhecido = 276, push = 0. As 276 foram classificadas como DRY por
-composto SOFT, sem confirmação meteorológica. Os motivos, que podem se sobrepor,
-incluíram `inaccurate` (184), `in_lap` (92), `out_lap` (92), `missing_lap_time`
-(100), `yellow_flag` (24), `deleted` (2) e `unknown_qualifying_segment` (276).
+Em 2026-09-09, a coleta sem telemetria foi executada com o cache oficial em modo
+offline, sem `--force`. O JSON antigo foi enriquecido com este trecho real:
 
-O Parquet foi salvo, a segunda execução fez skip preservando bytes/timestamp,
-e `--force` regravou o arquivo com o mesmo conteúdo tabular. `--all` encontrou
-somente esse round local. Nenhuma volta inválida foi marcada como push.
+```json
+{
+  "qualifying_segments": [
+    {"segment": "Q1", "start": "0 days 00:00:00", "end": "0 days 00:38:01.643000"},
+    {"segment": "Q2", "start": "0 days 00:38:01.643000", "end": "0 days 01:01:02.199000"},
+    {"segment": "Q3", "start": "0 days 01:01:02.199000", "end": "0 days 01:18:38.355000"}
+  ],
+  "qualifying_segments_source": "timing_split_times"
+}
+```
 
-Uma conferência adicional **somente em memória** forneceu ao processador os
-horários reais de `Started`/`Finished` já existentes no cache local de Monza,
-cuja sequência foi inspecionada e não tinha suspensões. Não foram copiados para
-raw ou processed e o processador não passou a depender do cache. Com esses
-metadados, a distribuição foi Q1 = 119, Q2 = 89, Q3 = 53 e desconhecido = 15
-(voltas iniciadas fora dos intervalos). Houve 80 candidatas e 75 push laps;
-5 voltas continuaram válidas sem serem push. As melhores voltas dos 45 grupos
-piloto/segmento tiveram ratio `1.0`. HAM/RUS/LEC/VER tiveram respectivamente
-5/5/7/5 push laps nessa conferência. Esses números **não são o conteúdo do
-Parquet salvo**, que conserva a limitação do raw atual.
+Também foram persistidas as 11 transições de status. Q1 começa no zero definido
+pelo parser; Q3 termina no timestamp de `Finalised`/`Ends`. O reprocessamento com
+`--force` e conexões de rede bloqueadas retornou `0` e salvou:
+
+| Medida | Parquet atual | Conferência anterior em memória (`Started`/`Finished`) |
+| --- | ---: | ---: |
+| Q1 | 123 | 119 |
+| Q2 | 94 | 89 |
+| Q3 | 59 | 53 |
+| Desconhecidas | 0 | 15 |
+| Validade básica / válidas para análise | 80 / 80 | 80 / 80 |
+| Push laps | 75 | 75 |
+
+A comparação por `DriverNumber`/`LapNumber` coincidiu com
+`session.laps.split_qualifying_sessions()` nas **276 voltas**. As 15 voltas
+adicionadas aos segmentos são in laps iniciadas após `Finished`: 4 em Q1, 5 em
+Q2 e 6 em Q3. Continuam inválidas, e o conjunto das 75 push laps é exatamente
+o mesmo da conferência anterior. HAM/RUS/LEC/VER têm 5/5/7/5 push laps. Os 45
+grupos piloto/segmento têm melhor ratio `1.0`; 5 candidatas não são push.
+
+Foram inspecionadas as transições nos quatro pilotos. Por exemplo, HAM volta 7
+tem `LapStartTime=00:31:22.787` e `PitOutTime=00:44:06.291`, sendo atribuída a Q2;
+HAM volta 13 tem `LapStartTime=00:57:51.096` e `PitOutTime=01:04:39.678`, sendo
+atribuída a Q3. O uso de `PitOutTime` evita reter essas out laps no segmento anterior.
+
+O fallback foi conferido **somente em memória**, retirando o acesso aos splits
+do timing e usando os mesmos status reais: produziu 123/94/59 e 75 push laps,
+também compatíveis com o método oficial. Monza não possui red flags nessa
+sequência; o tratamento de reinícios foi revisado no código do FastF1, sem
+validação empírica com uma sessão interrompida nesta tarefa.
+
+As 276 linhas e 31 colunas originais foram preservadas em valores e tipos. A
+coleta alterou somente o JSON de Monza 2024 e o manifesto entre os 79 arquivos
+raw encontrados; a segunda coleta fez skip sem carregar a sessão, preservando
+bytes e timestamps dos artefatos e registrando somente a tentativa no manifesto.
+O processamento preservou hashes e timestamps de **todos** os arquivos raw,
+incluindo o manifesto. O raw de 2026 não foi alterado. As 276 voltas continuam
+DRY por composto SOFT, sem confirmação meteorológica. Não houve alteração nas
+regras de validade ou no threshold `1.02`. Ruff e verificações manuais foram usados;
+nenhum teste automatizado foi criado.
 
 ## Uso por Python
 
@@ -540,5 +617,6 @@ arquivo ao usar a biblioteca diretamente, chame
 `configure_logging(Settings())`, de `f1_analysis.utils.logging` e
 `f1_analysis.config.settings`.
 
-A próxima etapa, após disponibilizar os limites de Q1/Q2/Q3, será o
-**processamento e alinhamento espacial da telemetria das push laps**.
+Os limites de Q1/Q2/Q3 já estão disponíveis em Monza 2024. Coleta de telemetria
+somente das push laps e processamento/alinhamento espacial poderão ser
+desenvolvidos em tarefas posteriores, conforme solicitação.
