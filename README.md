@@ -6,6 +6,10 @@ equipe. Esta versão implementa **coleta, armazenamento, cache e preparação lo
 das voltas de classificação**. Processamento de telemetria, engenharia de
 atributos e modelos de Machine Learning serão etapas posteriores.
 
+Para retomar o desenvolvimento em outra conversa do Codex, consulte
+[CONTEXTO_PROJETO.md](CONTEXTO_PROJETO.md), com decisões, histórico resumido e
+pendências. [AGENTS.md](AGENTS.md) orienta futuras sessões a ler esse contexto.
+
 ## Instalação
 
 Use **Python 3.12**. A versão validada do FastF1 é 3.8.3, compatível com Python
