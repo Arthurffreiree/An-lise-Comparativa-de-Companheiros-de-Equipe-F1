@@ -2,8 +2,9 @@
 
 Projeto de análise de telemetria da Fórmula 1 para estudar curvas, padrões de
 pilotagem e, futuramente, prever diferenças de desempenho entre companheiros de
-equipe. Esta versão implementa **coleta, armazenamento, cache e preparação local
-das voltas de classificação**. Processamento de telemetria, engenharia de
+equipe. Esta versão implementa **coleta, armazenamento, cache, preparação local
+das voltas de classificação e coleta de telemetria das push laps selecionadas**.
+Processamento de telemetria, engenharia de
 atributos e modelos de Machine Learning serão etapas posteriores.
 
 Para retomar o desenvolvimento em outra conversa do Codex, consulte
@@ -75,7 +76,8 @@ calendário FastF1, excluindo testes de pré-temporada. Ele não habilita teleme
 Com `--telemetry --drivers HAM LEC`, são persistidas apenas as voltas desses
 pilotos. Números também são aceitos, por exemplo `--drivers 44 16`. **Usar
 `--telemetry` sem `--drivers` solicita explicitamente todos os pilotos.** Na coleta
-não há filtros de pista seca, validade, `IsAccurate`, push laps ou melhor volta.
+genérica não há filtros de pista seca, validade, `IsAccurate`, push laps ou melhor
+volta. Para o pipeline científico, use o fluxo de coleta seletiva descrito abaixo.
 
 O FastF1 baixa os fluxos de telemetria da sessão inteira quando `telemetry=True`;
 o filtro de pilotos limita os arquivos do dataset, não os downloads da API.
@@ -107,6 +109,8 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   │   ├── qualifying_segments.py
 │   │   ├── lap_collector.py
 │   │   ├── telemetry_collector.py
+│   │   ├── push_telemetry_collector.py
+│   │   ├── push_telemetry_cli.py
 │   │   ├── circuit_collector.py
 │   │   ├── pipeline.py
 │   │   └── manifest.py
@@ -121,7 +125,8 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │       └── logging.py
 ├── scripts/
 │   ├── collect_data.py
-│   └── process_qualifying.py
+│   ├── process_qualifying.py
+│   └── collect_push_telemetry.py
 ├── .gitignore
 ├── .python-version
 ├── README.md
@@ -535,9 +540,8 @@ push_laps = laps.loc[laps["IsPushLap"]]
 ```
 
 Com limites persistidos e candidatas válidas, a saída identifica as push laps
-por piloto e número de volta. Ela já permite planejar uma coleta de telemetria
-somente dessas voltas; essa coleta seletiva e o processamento espacial permanecem
-etapas futuras.
+por piloto e número de volta. O fluxo `collect_push_telemetry.py` consome essa
+seleção para persistir telemetria. O processamento espacial permanece futuro.
 
 ### Validação manual em Monza 2024, round 16, Q
 
@@ -596,6 +600,177 @@ DRY por composto SOFT, sem confirmação meteorológica. Não houve alteração 
 regras de validade ou no threshold `1.02`. Ruff e verificações manuais foram usados;
 nenhum teste automatizado foi criado.
 
+## Coleta de telemetria das push laps
+
+Este é o fluxo recomendado para a análise do TCC:
+
+```text
+collect_data.py → raw/laps/.../Q/laps.parquet
+process_qualifying.py → processed/laps/.../Q/qualifying_laps.parquet
+IsPushLap == True → collect_push_telemetry.py → raw/telemetry/.../Q/<piloto>/lap=N.parquet
+```
+
+```bash
+python scripts/collect_data.py --season 2024 --round 16 --session Q
+python scripts/process_qualifying.py --season 2024 --round 16 --force
+python scripts/collect_push_telemetry.py --season 2024 --round 16
+python scripts/collect_push_telemetry.py --season 2024 --round 16 --force
+python scripts/collect_push_telemetry.py --season 2024 --all
+python scripts/collect_push_telemetry.py --help
+```
+
+Também funciona `python -m f1_analysis.collection.push_telemetry_cli`. A CLI aceita
+`--project-root` e respeita `F1_ANALYSIS_ROOT`, como as outras etapas. Não recebe
+lista de pilotos, threshold ou modalidade de sessão: consome exclusivamente Q
+e seleciona todos os pilotos com `IsPushLap=True` no arquivo atual.
+
+`--all` descobre somente rounds canônicos com
+`data/processed/laps/season=YYYY/round=RR/Q/qualifying_laps.parquet`. Não consulta
+calendário, não baixa voltas ausentes e não executa o processamento. Continua
+após falhas individuais de seleção, carregamento ou telemetria. Falhas de escrita
+do manifesto interrompem o lote para preservar a auditoria.
+
+### Fonte da seleção e invariantes
+
+O processed é lido antes de carregar FastF1. O coletor não recalcula validade,
+condição de pista, Q1/Q2/Q3, melhor volta, threshold ou push lap, nem regrava
+processed, `session.json`, raw laps ou circuito. O SHA-256 do arquivo lido é
+registrado para identificar exatamente a versão consumida.
+
+O esquema exige `IsPushLap` booleano sem nulos, `LapNumber`, `QualifyingSegment`
+e pelo menos `DriverNumber` ou `Driver`. Uma push lap é recusada individualmente
+se violar `IsValidForAnalysis=True`, `IsBasicValid=True` ou `IsAccurate=True`,
+quando essas colunas existem. A ausência dessas colunas gera aviso de que o
+check redundante não pôde ser feito. `IsAccurate=True` já é requisito upstream;
+o novo fluxo apenas confere a decisão persistida. Segmento nulo/inválido,
+identidade inválida ou Season/Round/Session incompatíveis, quando presentes
+na linha, também são erros explícitos. As outras push laps podem continuar.
+
+Duplicatas de `DriverNumber + LapNumber` ou `Driver + LapNumber` são recusadas,
+inclusive se uma linha é push e a duplicata não é. Nenhuma linha é escolhida
+arbitrariamente nem corrigida no processed. `12.0` é aceito como volta 12;
+frações, booleanos, nulos e valores não finitos são rejeitados.
+
+Com zero push laps num arquivo válido, a execução avisa e termina sem carregar
+FastF1. Se todos os arquivos selecionados já existem, a sessão também não é
+carregada: cada arquivo é inspecionado localmente. Código de saída: `0` para
+sucesso/skip, `1` para falhas ou resultados parciais, `2` para argumentos inválidos.
+
+### Identificação, extração e proveniência
+
+Voltas pendentes são localizadas em `session.laps` por `DriverNumber + LapNumber`.
+`Driver` verifica a consistência da sigla e serve de fallback quando o processed
+não tem número. Um número informado sem correspondência não é substituído
+silenciosamente pela sigla. Zero correspondências gera `missing_selected_lap`;
+mais de uma gera `ambiguous_selected_lap`. Aliases que revelem duplicatas depois
+da carga também são recusados antes da extração. Uma sessão carregada precisa
+corresponder à temporada, round e Q solicitados.
+
+O coletor reutiliza `raw_lap_telemetry()` e a escrita atômica existentes:
+`get_car_data(pad=0, interpolate_edges=False)`,
+`get_pos_data(pad=0, interpolate_edges=False)` e `add_distance()` no fluxo car.
+Os streams são empilhados com `DataStream`, sem merge temporal, interpolação,
+resampling, preenchimento ou normalização. Tempos conservam os tipos originais;
+não são convertidos para strings ou segundos. `lap.get_telemetry()` não é usado.
+
+**Selecionar a persistência não limita necessariamente o download:** o FastF1
+pode carregar/baixar internamente os fluxos de toda a sessão com `telemetry=True`.
+O novo fluxo extrai e grava somente as voltas pendentes da seleção atual.
+
+Novos Parquets usam a árvore existente `data/raw/telemetry` e acrescentam
+colunas constantes `Season`, `Round`, `Session`, `Driver`, `DriverNumber`,
+`LapNumber`, `QualifyingSegment` e `PushLapThreshold` (nulo se indisponível).
+O diretório usa a sigla do processed, ou o número quando a sigla não existe.
+Identificadores complementares ausentes são preenchidos pelo match FastF1
+quando disponíveis, sem modificar o processed.
+
+Arquivos genéricos antigos podem não conter as novas colunas e são reutilizados
+se sua identidade física e seus streams forem verificáveis. A associação desses
+arquivos à seleção atual fica registrada por volta no manifesto; não são
+reescritos somente para acrescentar proveniência. Segmento/threshold gravados
+numa telemetria antiga descrevem sua coleta original. O processed vigente
+continua determinando a seleção analítica atual.
+
+### Skip, force e disponibilidade
+
+- Sem force, cada arquivo selecionado existente faz skip. A existência de uma
+  volta não impede coletar as outras ausentes. Nenhum arquivo fora da seleção é
+  solicitado para persistência.
+- Com `--force`, somente as push laps atuais são regeneradas. Arquivos antigos
+  que deixaram de ser push continuam no raw. Não há prune ou deleção automática.
+- `complete` exige amostras `car` e `pos`; `partial` indica só um desses streams;
+  `failed` indica rejeição, ausência de ambos, arquivo inválido ou falha da operação.
+  Essa classificação não certifica frequência, qualidade de cada canal ou
+  precisão espacial.
+- Arquivo parcial existente continua obedecendo ao skip e é relatado como
+  parcial, com aviso para usar `--force`. Arquivo ilegível ou de identidade
+  incompatível é relatado como falha; não é regravado sem force.
+- Se ambos os streams faltarem, nenhum Parquet vazio é criado. Escrita com falha
+  preserva a versão anterior, mesmo que a tentativa seja reportada como failed.
+
+### Resumo e manifesto
+
+`collect_push_telemetry()` retorna identificação da sessão, `status`, caminho e
+hash da seleção, `selection_threshold`, erros e registros por volta em `laps`.
+O manifesto registra `operation: push_telemetry` em `attempts`, distinguindo o
+fluxo seletivo das coletas genéricas. A entrada da sessão também mantém um
+resumo compacto em `push_telemetry`, com horário da última conferência.
+
+| Campo | Significado |
+| --- | --- |
+| `selected_laps` / `selected_drivers` | Push laps solicitadas e pilotos identificáveis |
+| `already_available` | Arquivos completos reutilizados sem regravação |
+| `skipped` | Todos os arquivos reutilizados, inclusive parciais/inválidos |
+| `collected` | Arquivos escritos nesta execução, inclusive parciais |
+| `available` | Voltas verificadas como completas nesta tentativa |
+| `partial` / `failed` | Voltas parciais ou com falha/rejeição nesta tentativa |
+| `missing_selected_laps` / `ambiguous_selected_laps` | Falhas de correspondência no FastF1 |
+
+Contadores de ação e de disponibilidade se sobrepõem: um arquivo pode ser
+`collected` e `partial`, por exemplo. O manifesto é uma fotografia da tentativa,
+associada ao hash do processed; nunca decide a seleção e pode ficar desatualizado
+após reprocessamento ou alterações externas nos arquivos. Continue usando apenas
+um processo de coleta por raiz de dados.
+
+### Validação manual da coleta seletiva: Monza 2024
+
+Executada com FastF1 3.8.3 e cache offline, usando o processed existente com
+276 voltas, 80 válidas e **75 push laps de 20 pilotos**, threshold 1.02.
+
+| Execução | Selecionadas | Já completas/reutilizadas | Gravadas | Completas | Partial / failed / missing / ambiguous |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Primeira, sem force | 75 | 10 | 65 | 75 | 0 / 0 / 0 / 0 |
+| Repetição sem force | 75 | 75 | 0 | 75 | 0 / 0 / 0 / 0 |
+| Com force | 75 | 0 | 75 | 75 | 0 / 0 / 0 / 0 |
+| `--all` para 2024 | 75 | 75 | 0 | 75 | 0 / 0 / 0 / 0 |
+
+Quantidade por piloto: ALB=6, ALO=3, BOT=1, COL=1, GAS=4, HAM=5, HUL=5,
+LEC=7, MAG=3, NOR=4, OCO=4, PER=5, PIA=5, RIC=3, RUS=5, SAI=5, STR=1,
+TSU=1, VER=5, ZHO=2. A inspeção manual confirmou:
+
+| Piloto | Push Q1 | Push Q2 | Push Q3 |
+| --- | --- | --- | --- |
+| HAM | 2 | 8, 11 | 14, 17 |
+| RUS | 2 | 8, 11 | 14, 17 |
+| LEC | 2, 5 | 8, 11, 14 | 17, 20 |
+| VER | 2 | 8, 11 | 14, 17 |
+
+Antes havia 36 telemetrias: 10 selecionadas e 26 fora da seleção. A primeira
+execução acrescentou exatamente os 65 arquivos selecionados ausentes. Os 26
+antigos não selecionados mantiveram hashes e timestamps, inclusive após force.
+O raw de Monza agora possui **101 arquivos de telemetria, dos quais 75 pertencem
+à seleção atual**. Nenhuma volta não push foi criada pelo novo fluxo.
+
+Os 75 arquivos foram lidos para conferir car/pos, identidade e tipos de
+`Time`, `SessionTime` e `Date`; `Distance` permanece nula nas amostras pos.
+A repetição foi conferida com bloqueio da função de carregamento FastF1 e fez
+skip. `--all` encontrou somente round 16 no processed de 2024. Force alterou
+exatamente as 75 telemetrias selecionadas e o manifesto, sem criar ou remover
+arquivos. Todos os processed, metadados de sessão, raw laps e circuitos foram
+preservados. Os resultados são dos arquivos persistidos, não apenas em memória.
+Após force, as oito colunas de identidade/proveniência foram conferidas nos 75
+Parquets. Ruff check e format --check passaram. Não foram criados testes automatizados.
+
 ## Uso por Python
 
 ```python
@@ -609,14 +784,20 @@ result = collect_event(2025, "Monza", "Q")
 # Coletores individuais: sessão carregada explicitamente com telemetria.
 session = load_session(2024, "Monza", "Q", telemetry=True)
 report = collect_telemetry(session, drivers=["HAM", "RUS"])
+
+# Fluxo científico: todas as push laps decididas pelo processed local.
+from f1_analysis.collection.push_telemetry_collector import collect_push_telemetry
+
+summary = collect_push_telemetry(2024, 16)
 ```
 
-Os coletores individuais registram logs e retornam caminhos/relatório; o
-pipeline é responsável por atualizar o manifesto. Para configurar terminal e
+Os coletores genéricos individuais registram logs e retornam caminhos/relatório;
+o pipeline genérico atualiza seu manifesto. `collect_push_telemetry()` já registra
+sua própria tentativa no manifesto. Para configurar terminal e
 arquivo ao usar a biblioteca diretamente, chame
 `configure_logging(Settings())`, de `f1_analysis.utils.logging` e
 `f1_analysis.config.settings`.
 
-Os limites de Q1/Q2/Q3 já estão disponíveis em Monza 2024. Coleta de telemetria
-somente das push laps e processamento/alinhamento espacial poderão ser
-desenvolvidos em tarefas posteriores, conforme solicitação.
+Monza 2024 já tem telemetria car/pos para as 75 push laps atuais. Alinhamento e
+reamostragem espacial desses streams permanecem etapas posteriores, conforme
+solicitação.

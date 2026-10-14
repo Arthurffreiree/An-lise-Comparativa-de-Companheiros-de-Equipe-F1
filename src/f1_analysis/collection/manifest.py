@@ -95,6 +95,29 @@ def record_attempt(
         entry["last_attempt_at"] = attempt["finished_at"]
         entry["last_status"] = attempt["status"]
         entry["last_failures"] = attempt["failures"]
+        if attempt.get("operation") == "push_telemetry":
+            # Fotografia da última solicitação; nunca participa da seleção de voltas.
+            # Proveniência por volta e erros ficam no histórico de attempts.
+            entry["push_telemetry"] = {
+                field: attempt[field]
+                for field in (
+                    "selection_path",
+                    "selection_sha256",
+                    "selection_threshold",
+                    "finished_at",
+                    "selected_laps",
+                    "selected_drivers",
+                    "already_available",
+                    "collected",
+                    "skipped",
+                    "available",
+                    "partial",
+                    "failed",
+                    "missing_selected_laps",
+                    "ambiguous_selected_laps",
+                    "status",
+                )
+            }
         if attempt["status"] == "success":
             entry["collected_at"] = attempt["finished_at"]
     write_json(manifest, settings.raw_data_dir / "manifest.json", force=True)

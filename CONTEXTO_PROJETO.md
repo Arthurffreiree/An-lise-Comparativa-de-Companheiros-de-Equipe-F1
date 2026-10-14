@@ -38,6 +38,9 @@ imports e formatação.
 8. A coleta de Q passou a persistir cortes do timing/status e a enriquecer JSON
    antigo sem force. Monza 2024 foi atualizada e reprocessada localmente: agora
    há 80 candidatas e 75 push laps efetivamente salvas. O processador não mudou.
+9. Foi implementada a coleta seletiva de telemetria, consumindo exclusivamente
+   IsPushLap do processed. Monza 2024 agora tem car/pos para suas 75 push laps.
+   A coleta genérica permanece disponível, e nenhuma seleção científica mudou.
 
 ## Estado implementado
 
@@ -50,6 +53,9 @@ imports e formatação.
   de Q, incluindo o adaptador isolado ao atributo privado do FastF1.
 - `processing/qualifying_laps.py` implementa a preparação de Q.
   `processing/cli.py` recebe os argumentos de `scripts/process_qualifying.py`.
+- `collection/push_telemetry_collector.py` consome a seleção local e registra a
+  coleta no manifesto. `push_telemetry_cli.py` recebe os argumentos de
+  `scripts/collect_push_telemetry.py`, incluindo `--all` baseado no processed.
 - `config/settings.py` centraliza caminhos e raízes alternativas.
 - `utils/` fornece caminhos, escrita atômica e logging reutilizados.
 
@@ -68,9 +74,10 @@ não acompanham automaticamente uma cópia apenas dos arquivos versionados.
 
 ### Coleta e circuito
 
-A coleta preserva todas as voltas, sem seleção de push laps. A exportação de
-telemetria precisa ser solicitada explicitamente. Carro e posição são empilhados
-com `DataStream`, sem interpolação; `Distance` é calculado no fluxo de carro.
+A coleta genérica preserva todas as voltas, sem seleção de push laps. A exportação
+de telemetria precisa ser solicitada explicitamente. O novo fluxo seletivo usa
+as decisões já salvas no processed. Ambos empilham carro e posição com
+`DataStream`, sem interpolação; `Distance` é calculado no fluxo de carro.
 
 O circuito é compartilhado pelas sessões do mesmo GP/temporada. `complete`
 exige arquivo não vazio e `Distance` numérico, finito e não negativo em todas
@@ -195,7 +202,7 @@ com o FastF1 em fallback. Monza não tem red flags; a lógica de reinícios foi
 revisada contra o código da versão 3.8.3, mas não validada empiricamente numa
 sessão interrompida nesta tarefa.
 
-## Última execução manual: Monza 2026, round 13, Q
+## Execução manual: Monza 2026, round 13, Q
 
 Em 2026-09-09, a pedido do usuário, foram executados os comandos:
 
@@ -208,7 +215,7 @@ Ambos retornaram 0. A coleta reutilizou os dados FastF1 disponíveis no cache,
 enriqueceu o JSON de 2026 com fonte `timing_split_times`, preservou os Parquets
 existentes de voltas/circuito pelo skip e gravou 24 arquivos novos de telemetria:
 BOR e HUL, voltas 1 a 12 de cada piloto, sem falhas. A exportação inclui todas
-essas voltas; não foi implementada seleção de telemetria por push lap.
+essas voltas; aquela execução precedeu a implementação da coleta seletiva.
 
 Limites efetivamente persistidos em
 `data/raw/sessions/season=2026/round=13/Q/session.json`:
@@ -237,6 +244,101 @@ de temporada, round, sessão, piloto e volta. Esses são resultados dos arquivos
 salvos, disponíveis para a validação manual do usuário. Nenhum módulo de código
 ou teste automatizado foi criado ou alterado nesta execução.
 
+## Coleta seletiva de telemetria implementada
+
+`scripts/collect_push_telemetry.py --season YYYY --round RR` lê exclusivamente
+`processed/laps/season=YYYY/round=RR/Q/qualifying_laps.parquet` e solicita somente
+IsPushLap=True. Não recebe `--drivers`, não recalcula nenhuma decisão científica
+e não escreve processed, session.json, raw laps ou circuito. Usa a configuração
+de caminhos existente, com `--project-root` e F1_ANALYSIS_ROOT.
+
+Antes de carregar FastF1, valida o esquema e cada push lap: IsPushLap booleano
+sem nulos; LapNumber inteiro positivo (12.0 é aceito); QualifyingSegment em
+Q1/Q2/Q3; DriverNumber ou Driver; flags IsValidForAnalysis, IsBasicValid e
+IsAccurate verdadeiras, quando presentes. Ausência das flags redundantes gera
+aviso; violação, identidade inconsistente ou duplicata rejeita a volta, sem
+corrigir o processed. Duplicatas True/False da mesma identidade também são
+recusadas. Season/Round/Session, quando presentes no processed, são conferidos.
+
+O match prefere DriverNumber + LapNumber. Driver é complemento e fallback só
+quando não há número no processed. Zero/múltiplos matches geram
+missing_selected_lap/ambiguous_selected_lap, sem escolher arbitrariamente.
+Identificadores complementares podem ser resolvidos pelo FastF1 para proveniência;
+duplicatas reveladas por aliases após a carga são recusadas antes da extração.
+
+Reutiliza raw_lap_telemetry(), get_car_data/get_pos_data com pad=0 e
+interpolate_edges=False, Distance no car, concat sem merge/interpolação e escrita
+atômica. Os tipos temporais não mudam. FastF1 pode carregar os streams da sessão
+inteira internamente; apenas a persistência é seletiva. Nenhuma segunda árvore
+de telemetria foi criada.
+
+Novos arquivos acrescentam DriverNumber, QualifyingSegment e PushLapThreshold
+às identidades Season/Round/Session/Driver/LapNumber. Arquivos genéricos antigos
+são reutilizáveis, com a proveniência da seleção atual registrada por volta no
+manifesto. A existência de arquivo não determina a seleção científica. Segmento
+ou threshold antigos em telemetria descrevem sua coleta original.
+
+Sem force, cada arquivo existente faz skip, após inspeção da identidade e dos
+streams. Complete exige car e pos; partial indica um só; failed registra rejeição,
+dados inválidos, nenhum stream ou falha da operação. A classificação não certifica
+qualidade de todos os canais. Parcial existente também faz skip, com aviso de
+--force. Force regrava apenas a seleção vigente. Nenhum antigo fora da seleção é
+apagado. Ausência de ambos os streams não produz Parquet vazio; falha de escrita
+preserva a versão anterior.
+
+Sem push laps ou sem arquivos pendentes, não há carga FastF1. --all descobre
+apenas rounds com processed de Q local e continua após falhas individuais.
+Ausência/falha de processed ou carga é registrada; o coletor não baixa/processa
+GPs para criar sua própria entrada. Erro no manifesto interrompe o lote.
+
+Retorno e manifesto registram selected_laps/selected_drivers, already_available
+(completas reutilizadas), skipped (todos os arquivos reutilizados), collected
+(arquivos escritos, inclusive parciais), available (completas verificadas),
+partial, failed, missing_selected_laps e ambiguous_selected_laps. Ações e
+disponibilidade são contadores sobrepostos. selection_path/selection_sha256 e
+selection_threshold identificam a entrada consumida. O manifesto guarda registros
+por volta no histórico de attempts com operation=push_telemetry e um resumo
+compacto na entrada da sessão. Esse resumo é uma fotografia datada, não fonte
+da seleção. Um processo de coleta por raiz continua sendo obrigatório.
+
+## Última validação manual: coleta seletiva de Monza 2024
+
+Executada em 2026-09-09 com FastF1 3.8.3 e cache offline. O processed tinha 276
+voltas, 80 válidas e 75 push laps de 20 pilotos, threshold 1.02, sem violações.
+Hash consumido: `ebc371c6986afd7df97fc02f66a008101787d7e01c70e03191bf07941d4fd60b`.
+
+| Execução | Selecionadas | Já completas reutilizadas | Gravadas | Completas | Partial / failed / missing / ambiguous |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Primeira sem force | 75 | 10 | 65 | 75 | 0 / 0 / 0 / 0 |
+| Repetição sem force | 75 | 75 | 0 | 75 | 0 / 0 / 0 / 0 |
+| Force | 75 | 0 | 75 | 75 | 0 / 0 / 0 / 0 |
+| --all 2024 | 75 | 75 | 0 | 75 | 0 / 0 / 0 / 0 |
+
+Push laps por piloto: ALB=6, ALO=3, BOT=1, COL=1, GAS=4, HAM=5, HUL=5,
+LEC=7, MAG=3, NOR=4, OCO=4, PER=5, PIA=5, RIC=3, RUS=5, SAI=5, STR=1,
+TSU=1, VER=5, ZHO=2. A inspeção manual conferiu as voltas de HAM/RUS/VER
+(Q1: 2; Q2: 8,11; Q3: 14,17) e LEC (Q1: 2,5; Q2: 8,11,14; Q3: 17,20).
+
+Havia 36 arquivos de telemetria: 10 selecionados e 26 não selecionados. Foram
+criados exatamente 65 arquivos ausentes da seleção, sem novas voltas não push.
+Os 26 antigos fora da seleção mantiveram hashes/timestamps em todas as execuções,
+inclusive force. Agora há 101 arquivos em raw/telemetry/.../2024/16/Q: 75
+selecionados e os 26 antigos preservados. O manifesto distingue essa população.
+
+Os 75 Parquets foram lidos para conferir streams, identidade e tipos de Time,
+SessionTime e Date; Distance permaneceu nula em pos. A repetição fez skip com a
+função de carregamento FastF1 bloqueada durante a conferência. Force alterou
+exatamente as 75 telemetrias selecionadas e o manifesto, sem criar/remover
+arquivos. --all encontrou somente round 16 no processed de 2024.
+
+Todos os processed, raw laps, circuitos e session.json mantiveram hashes e
+timestamps. Os dados de 2026 não foram alterados nesta coleta seletiva. Os
+resultados acima foram efetivamente persistidos e auditados no manifesto;
+não são apenas uma simulação em memória. Após force, as oito colunas de
+identidade/proveniência foram conferidas nos 75 Parquets, sem inconsistências.
+Ruff check e format --check passaram nos 24 arquivos Python. Nenhum teste
+automatizado foi criado.
+
 ## Comandos úteis e retomada
 
 ```powershell
@@ -244,6 +346,9 @@ python scripts/collect_data.py --season 2024 --round 16 --session Q
 python scripts/process_qualifying.py --season 2024 --round 16
 python scripts/process_qualifying.py --season 2024 --round 16 --force
 python scripts/process_qualifying.py --season 2024 --all
+python scripts/collect_push_telemetry.py --season 2024 --round 16
+python scripts/collect_push_telemetry.py --season 2024 --round 16 --force
+python scripts/collect_push_telemetry.py --season 2024 --all
 python -m ruff check src scripts
 python -m ruff format --check src scripts
 ```
@@ -253,11 +358,10 @@ Sem ativar a venv no Windows, use `.venv\Scripts\python.exe` no lugar de `python
 Para retomar em outra conversa: "Leia AGENTS.md, CONTEXTO_PROJETO.md e README.md
 para recuperar o contexto. Depois, trabalhe na seguinte tarefa: ...".
 
-Monza 2024 já tem informação suficiente para selecionar telemetria por push lap
-(identidade da sessão, piloto, volta e IsPushLap). Coleta de telemetria somente
-das push laps, processamento/alinhamento espacial, segmentação de curvas,
-comparação de pilotos, features e ML ainda não foram implementados. A lista não
-autoriza iniciar essas etapas sem uma solicitação do usuário.
+Monza 2024 já tem os streams car/pos das 75 push laps atuais, suficientes como
+entrada para a próxima etapa de alinhamento e reamostragem espacial. Processamento
+espacial, segmentação de curvas, comparação de pilotos, features e ML ainda não
+foram implementados. A lista não autoriza iniciar essas etapas sem solicitação.
 
 ## Histórico da aplicação
 
