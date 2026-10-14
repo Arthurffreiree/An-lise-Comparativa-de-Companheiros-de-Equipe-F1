@@ -1,6 +1,6 @@
 # Contexto e histórico resumido — F1 Analysis
 
-Última atualização: 2026-09-09.
+Última atualização: 2026-10-14.
 
 Este arquivo conserva o contexto de trabalho do TCC para retomadas em outra
 conversa. É um resumo de decisões e resultados, não uma transcrição integral
@@ -8,10 +8,30 @@ do chat. O [README](README.md) documenta o uso; o código define o comportamento
 implementado. Confirme o estado dos arquivos antes de tratar números históricos
 como resultados atuais.
 
+## Estado local: limpeza e novos dados
+
+Em 2026-10-14, a pedido explícito do usuário, os dados foram limpos para permitir
+novos testes desde o início. Foram removidos 266 arquivos: 244 em `data/raw`
+(incluindo o manifesto), 2 em `data/processed`, 19 em `data/cache` e 1 em `logs`.
+As pastas de cache, raw, processed, features e logs foram recriadas vazias.
+A conferência final encontrou zero arquivos em `data` e em `logs`.
+
+Código, configurações, ambiente virtual e histórico Git foram preservados.
+A tarefa de limpeza terminou sem nova coleta. Posteriormente, ao iniciar a
+Etapa 4, já existiam novos dados de Monza 2026, round 13, Q: 307 voltas
+processadas, 96 push laps de 22 pilotos e 96 Parquets de telemetria.
+Não foi feita coleta durante a Etapa 4; foram consumidos esses arquivos locais.
+Os eventos da Etapa 4 descritos a seguir estão efetivamente persistidos.
+As validações anteriores à limpeza, inclusive Monza 2024, continuam históricas;
+seus arquivos não foram restaurados nesta tarefa.
+
 ## Objetivo e preferências
 
-O TCC estuda telemetria da Fórmula 1, curvas e padrões de pilotagem, com possível
-comparação futura entre companheiros de equipe e modelos de desempenho.
+O objetivo científico principal do TCC é **caracterizar o estilo de pilotagem
+em diferentes tipos de curva**. Previsão de desempenho entre companheiros será
+uma aplicação secundária, com avaliação de incerteza. A direção metodológica
+atual é orientada a eventos nas amostras originais, sem normalização e
+reamostragem global a cada 5 metros.
 
 O desenvolvimento ocorre por etapas. O usuário prefere estrutura simples,
 explicações em português e, por enquanto, nenhum teste automatizado ou smoke
@@ -41,6 +61,9 @@ imports e formatação.
 9. Foi implementada a coleta seletiva de telemetria, consumindo exclusivamente
    IsPushLap do processed. Monza 2024 agora tem car/pos para suas 75 push laps.
    A coleta genérica permanece disponível, e nenhuma seleção científica mudou.
+10. Em 2026-10-14 foi implementada a Etapa 4: validação temporal, detecção de
+    episódios de frenagem e associação a posições observadas. Monza 2026 tem
+    675 episódios salvos; nenhuma seleção, arquivo raw ou manifesto foi alterado.
 
 ## Estado implementado
 
@@ -53,6 +76,13 @@ imports e formatação.
   de Q, incluindo o adaptador isolado ao atributo privado do FastF1.
 - `processing/qualifying_laps.py` implementa a preparação de Q.
   `processing/cli.py` recebe os argumentos de `scripts/process_qualifying.py`.
+- `processing/telemetry/` contém `temporal_validation.py`, `braking_events.py`,
+  `position_matching.py`, `pipeline.py` e `cli.py`. A entrada é
+  `scripts/process_telemetry_events.py`.
+- `utils/push_selection.py` compartilha descoberta de rounds processed,
+  normalização de identidade e validação/leitura da seleção com o coletor
+  seletivo. A lógica anterior foi movida sem alterar critérios científicos;
+  a dependência de FastF1 fica restrita à coleta.
 - `collection/push_telemetry_collector.py` consome a seleção local e registra a
   coleta no manifesto. `push_telemetry_cli.py` recebe os argumentos de
   `scripts/collect_push_telemetry.py`, incluindo `--all` baseado no processed.
@@ -64,11 +94,142 @@ imports e formatação.
 | `data/cache/fastf1` | Cache interno oficial, separado do dataset do TCC |
 | `data/raw` | Dados preservados da coleta e manifesto |
 | `data/processed/laps` | Voltas de Q com decisões metodológicas |
+| `data/processed/events` | Episódios de frenagem e auditoria temporal por sessão |
 | `data/features` | Reservada para etapas futuras |
 | `logs` | Logs; processamento também usa `collection.log` |
 
 Dados, cache, logs e ambiente virtual estão ignorados pelo Git. Esses dados
 não acompanham automaticamente uma cópia apenas dos arquivos versionados.
+
+## Etapa 4 implementada e validada em 2026-10-14
+
+Entrada exclusiva: IsPushLap do qualifying processed vigente. Não há chamada
+FastF1, rede ou cache. Saídas em
+`data/processed/events/season=2026/round=13/Q/braking_events.parquet` e
+`processing.json`, sem cópias completas dos streams. A auditoria inclui
+também voltas sem eventos/rejeitadas; identidades incompatíveis ou ambíguas
+não geram eventos. O segmento vem do processed atual, não do raw antigo.
+
+Car/pos são separados em memória e mantêm ordem e amostras originais. Índices
+`*RawRowIndex` são posições zero-based no Parquet raw, úteis para conferência.
+São conferidos campos, tipos, canais, contagens, timestamps ausentes,
+duplicados, fora de ordem e gaps. Não há ordenação corretiva nem deduplicação.
+
+Relógio principal: SessionTime, com Time preservado em `*LapTimeSeconds`.
+Antes do match são verificadas origens constantes/comuns por
+Date − SessionTime e Time − SessionTime; uma evidência completa é necessária,
+e qualquer contradição observada impede o match. Fallback para Time exige
+origem comprovada por Date − Time. Sem prova de relógio comum, eventos do
+carro permanecem utilizáveis temporalmente, mas ficam sem posição associada.
+Conversão só no processed por `.dt.total_seconds()`. A margem numérica para
+comparação de origens é 1 µs, sem alegação de precisão espacial.
+
+BrakeOn é o intervalo False → True; BrakeOff é True → False. Não há instante
+exato estimado. Duração mínima = OffLower − OnUpper; máxima = OffUpper − OnLower.
+Ausência de início/fim, canal/tempo desconhecido ou gap produz limites/durações
+nulos e EventStatus=incomplete, com EventLimitations. Primeiros/últimos True
+observados ainda são salvos. Pulsos curtos são mantidos separados. Os limites
+pressupõem ausência de transições adicionais invisíveis entre amostras;
+amostragem não prova continuidade física. Brake não mede intensidade.
+
+Parâmetros iniciais: `max_gap_seconds=1.0`, `position_warning_ms=150.0`.
+Gap > 1 s rompe a sequência car; no pos impede o match quando atravessa a
+cobertura do intervalo. É política operacional configurável, não limite
+físico validado. Fragmentos incompletos dos dois lados de um gap podem
+corresponder à mesma frenagem física; não somar esses fragmentos como certeza
+de frenagens independentes.
+
+A posição associada é a amostra real mais próxima do limite superior da
+transição (primeiro True/False), com empate favorecendo a anterior. Delta
+assinado no Parquet = posição − carro. Before/After preservam amostras em/antes
+do início e em/depois do fim de TODO o intervalo. Sem cobertura ou coordenadas
+válidas, posição associada nula e motivo explícito; vizinhas disponíveis
+continuam registradas. Não há extrapolação/interpolação. X/Y/Z mantêm unidades
+originais. Delta pequeno, inclusive zero, não implica localização exata da
+transição. Não usar Distance integrado ou reta entre pontos como distância de
+frenagem. Não foram implementadas regiões de curva ou classificação por marcador.
+
+`processing.json` traz hash da seleção, hashes dos arquivos raw consultados,
+parâmetros, versão do algoritmo, hash da saída e auditoria por volta.
+Skip só ocorre se tudo coincidir. Mudanças de seleção/raw/parâmetros regeneram
+automaticamente; force sempre regenera. Parquet e JSON são escritos atomicamente
+por arquivo, nessa ordem; divergência de hash após interrupção invalida o skip.
+Ao alterar a metodologia, incrementar ALGORITHM_VERSION. Sem lock concorrente:
+usar um escritor por sessão/raiz.
+
+### Resultados efetivamente persistidos: Monza 2026
+
+Seleção: 96 push laps, 22 pilotos, hash
+`7249d3757245f674cb562aadae372af6066532a4f7ae5f8a28e3d4ee94c2a883`.
+Foram lidas 29.783 amostras car e 30.688 pos. Os 675 registros do Parquet
+incluem 654 completos e 21 incompletos: 10 on:data_gap, 10 off:data_gap e
+1 on:start_of_stream. Nenhuma volta foi rejeitada e todas têm eventos.
+Existem 65 gaps car > 1 s em 61 voltas e 50 gaps pos > 1 s em 39 voltas;
+máximos 1,360 e 1,319 s. Zero ausências, duplicatas ou retrocessos em Time,
+SessionTime e Date nos dois streams. Todos os matches usam SessionTime.
+
+Das 1.329 transições observadas, 1.324 têm posição (99,6238%); cinco ficam
+nulas por gap pos. Há 112 matches com aviso > 150 ms. Mediana/máximo do delta
+absoluto: 66/246 ms. Percentuais das transições observadas até 50/100/150/250 ms:
+39,4281% / 72,4605% / 91,1964% / 99,6238%. O denominador inclui transições
+observadas sem posição, mas exclui transições censuradas. Não há quality score.
+São 86 voltas partial e 10 success. A CLI retorna 1 para partial/failed,
+inclusive quando faz skip; isso não significa que o Parquet deixou de ser salvo.
+
+| Medida | HAM, volta 14, Q3 | LEC, volta 17, Q3 |
+| --- | ---: | ---: |
+| Amostras car / pos | 309 / 313 | 307 / 311 |
+| Episódios completos / incompletos | 7 / 0 | 8 / 0 |
+| Mediana do intervalo car | 240 ms | 240 ms |
+| Origem de Time em SessionTime | 4389,162 s | 4386,760 s |
+| Primeiro BrakeOn relativo | [8,493; 8,693] s | [8,335; 8,735] s |
+| Primeiro BrakeOff relativo | [11,573; 11,773] s | [11,495; 11,775] s |
+| Incerteza On / Off | 200 / 200 ms | 400 / 280 ms |
+| Duração mínima / máxima | 2,880 / 3,280 s | 2,760 / 3,440 s |
+| XYZ da posição de início | (−687; 7313; 1913) | (−697; 7185; 1912) |
+| Delta pos − primeiro True | +121 ms | 0 ms |
+| XYZ da posição de fim | (−303; 8321; 1920) | (−380; 8307; 1920) |
+| Delta pos − primeiro False | +80 ms | +21 ms |
+| Mediana / máximo do delta absoluto | 80 / 180 ms | 70,5 / 219 ms |
+| Cobertura das transições | 14/14 | 16/16 |
+
+Primeiros intervalos de início no relógio principal: HAM
+[4397,655; 4397,855] s; LEC [4395,095; 4395,495] s. Date − SessionTime é
+constante em ambos os streams: 2026-09-05 13:46:36.604. Os valores relativos
+reproduzem as referências fornecidas pelo usuário, sem hardcode.
+LEC tem dois pulsos consecutivos com só uma amostra True, em
+[37,456; 37,656] → [37,656; 37,855] e
+[37,855; 38,135] → [38,135; 38,615] s. Foram preservados separadamente;
+suas durações mínimas são zero, devido à resolução, não ausência de frenagem.
+HAM volta 8 oferece um exemplo real de censura: o gap entre True a 9,767 e
+10,966 s gera fragmentos com off:data_gap e on:data_gap.
+
+### Conferências manuais da Etapa 4
+
+Nos dados reais persistidos, foram conferidas 1.329 transições contra os pares
+adjacentes originais, suas incertezas e limites de gap; 3.982 referências de
+posição (incluindo vizinhas) contra coordenadas/tempos raw; e os 1.324 matches
+contra a posição realmente mais próxima. Zero divergências. Durações completas
+coerentes; incompletas nulas. Todas as 96 identidades/segmentos estão na seleção.
+
+Force, repetição sem force, --all e mudança do aviso de 150 para 200 ms foram
+executados com importação de FastF1, rede e leitura do cache bloqueadas durante
+a conferência. Skip preservou bytes e mtimes dos dois arquivos de saída;
+mudança de parâmetro regenerou. Restaurar 150 ms sem force recuperou exatamente
+o mesmo hash do Parquet. O estado salvo final usa os parâmetros padrão.
+
+Hashes e mtimes dos 101 arquivos de entrada (100 raw, incluindo manifesto,
+sessão, voltas e circuito; mais qualifying processed) permaneceram intactos.
+Ruff passou. Não foram criados tests/, pytest, smoke scripts ou testes
+automatizados. As verificações de comportamento com dados ausentes, relógios
+incompatíveis e duplicatas foram revisão de código; esses defeitos não existem
+neste dataset, portanto não foram validados empiricamente nesta sessão.
+
+Próxima etapa, ainda não implementada: relacionar eventos a regiões das curvas
+com `circuit.parquet` e a trajetória X/Y, preservando a incerteza temporal.
+O marcador não representa automaticamente o início da frenagem ou limites da
+curva; escolher o mais próximo não basta como metodologia geral. Não implementar
+ápice, perfis, clustering, predição ou dashboard sem nova solicitação.
 
 ## Regras importantes a preservar
 
@@ -349,6 +510,9 @@ python scripts/process_qualifying.py --season 2024 --all
 python scripts/collect_push_telemetry.py --season 2024 --round 16
 python scripts/collect_push_telemetry.py --season 2024 --round 16 --force
 python scripts/collect_push_telemetry.py --season 2024 --all
+python scripts/process_telemetry_events.py --season 2026 --round 13
+python scripts/process_telemetry_events.py --season 2026 --round 13 --force
+python scripts/process_telemetry_events.py --season 2026 --all
 python -m ruff check src scripts
 python -m ruff format --check src scripts
 ```
@@ -358,10 +522,11 @@ Sem ativar a venv no Windows, use `.venv\Scripts\python.exe` no lugar de `python
 Para retomar em outra conversa: "Leia AGENTS.md, CONTEXTO_PROJETO.md e README.md
 para recuperar o contexto. Depois, trabalhe na seguinte tarefa: ...".
 
-Monza 2024 já tem os streams car/pos das 75 push laps atuais, suficientes como
-entrada para a próxima etapa de alinhamento e reamostragem espacial. Processamento
-espacial, segmentação de curvas, comparação de pilotos, features e ML ainda não
-foram implementados. A lista não autoriza iniciar essas etapas sem solicitação.
+Os dados históricos de Monza 2024 foram removidos na limpeza de 2026-10-14.
+Monza 2026 dispõe agora dos eventos e posições observadas da Etapa 4.
+Segmentação de curvas, comparação de pilotos, features e ML permanecem
+pendentes. Reamostragem global a cada 5 metros foi explicitamente excluída
+da proposta atual. A lista não autoriza iniciar novas etapas sem solicitação.
 
 ## Histórico da aplicação
 

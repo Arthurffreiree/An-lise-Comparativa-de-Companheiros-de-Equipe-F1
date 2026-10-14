@@ -1,15 +1,22 @@
 # F1 Analysis — infraestrutura de dados do TCC
 
-Projeto de análise de telemetria da Fórmula 1 para estudar curvas, padrões de
-pilotagem e, futuramente, prever diferenças de desempenho entre companheiros de
-equipe. Esta versão implementa **coleta, armazenamento, cache, preparação local
-das voltas de classificação e coleta de telemetria das push laps selecionadas**.
-Processamento de telemetria, engenharia de
-atributos e modelos de Machine Learning serão etapas posteriores.
+Projeto de análise de telemetria da Fórmula 1 cujo objetivo científico principal
+é **caracterizar o estilo de pilotagem em diferentes tipos de curva**. A previsão
+de desempenho entre companheiros será uma aplicação secundária, com avaliação
+de incerteza. Esta versão implementa coleta, armazenamento, cache, preparação
+local das voltas de classificação, coleta seletiva de telemetria e **validação
+temporal e detecção de episódios de frenagem nas amostras originais**.
+Regiões de curvas, perfis de pilotagem e Machine Learning permanecem etapas futuras.
 
 Para retomar o desenvolvimento em outra conversa do Codex, consulte
 [CONTEXTO_PROJETO.md](CONTEXTO_PROJETO.md), com decisões, histórico resumido e
 pendências. [AGENTS.md](AGENTS.md) orienta futuras sessões a ler esse contexto.
+
+**Estado local em 2026-10-14:** houve uma limpeza dos dados a pedido do usuário.
+Depois dela, foram encontrados novos dados locais de Monza 2026, round 13, Q,
+com 96 push laps e suas telemetrias. A Etapa 4 processou esses arquivos e salvou
+675 episódios de frenagem. As validações anteriores à limpeza, inclusive Monza
+2024, são históricas; seus arquivos não foram restaurados por esta etapa.
 
 ## Instalação
 
@@ -771,6 +778,177 @@ preservados. Os resultados são dos arquivos persistidos, não apenas em memóri
 Após force, as oito colunas de identidade/proveniência foram conferidas nos 75
 Parquets. Ruff check e format --check passaram. Não foram criados testes automatizados.
 
+## Processamento temporal e eventos de frenagem — Etapa 4
+
+`processing/telemetry/` lê somente a seleção vigente de
+`data/processed/laps/season=YYYY/round=RR/Q/qualifying_laps.parquet` e as
+telemetrias raw correspondentes a `IsPushLap=True`. Não recalcula validade,
+Q1/Q2/Q3 ou threshold. A leitura e validação da seleção e das identidades são
+compartilhadas com a coleta em `utils/push_selection.py`, sem dependência de
+FastF1. Com apenas DriverNumber, aliases são resolvidos pelos arquivos locais;
+zero ou múltiplas correspondências são reportados. Arquivos fora da seleção
+não geram eventos. Segmento e seleção vêm do processed atual.
+
+```bash
+python scripts/process_telemetry_events.py --season 2026 --round 13
+python scripts/process_telemetry_events.py --season 2026 --round 13 --force
+python scripts/process_telemetry_events.py --season 2026 --all
+python scripts/process_telemetry_events.py --season 2026 --round 13 --max-gap-seconds 1.0 --position-warning-ms 150
+```
+
+`--all` descobre somente os rounds com qualifying processed local.
+`--project-root` e `F1_ANALYSIS_ROOT` seguem as configurações existentes.
+Não há carga de sessão, importação de FastF1, uso de cache ou acesso à rede.
+Saídas da sessão:
+
+```text
+data/processed/events/season=YYYY/round=RR/Q/
+    braking_events.parquet
+    processing.json
+```
+
+### Streams e relógios
+
+Carro e posição são separados por `DataStream` em memória, preservando a ordem
+e os índices posicionais das linhas do Parquet raw. Isso evita transformar uma
+posição interpolada em observação ou aumentar artificialmente a resolução.
+Não há reamostragem, smoothing, preenchimento, ordenação corretiva ou remoção
+silenciosa de amostras. A auditoria inclui quantidades, campos/tipos, canais
+ausentes ou inválidos, tempos ausentes, duplicatas, retrocessos e gaps.
+
+O relógio preferido é `SessionTime`. A associação exige uma origem constante
+e comum entre streams, conferida por `Date - SessionTime` e/ou
+`Time - SessionTime`; qualquer contradição observada impede o match.
+`Time` só pode substituir um SessionTime inutilizável com origem compartilhada
+comprovada por `Date - Time` e sem contradição conhecida. Sem prova, eventos
+do carro ainda podem ser detectados, mas ficam sem associação espacial.
+A margem numérica de comparação de origens é 1 microssegundo, sem significado
+de precisão espacial.
+
+As durações mantêm seu tipo original na entrada e viram segundos por
+`.dt.total_seconds()` apenas no resultado. `TimeReference` identifica o relógio
+dos campos `*TimeSeconds`; `*LapTimeSeconds` conserva o `Time` relativo à volta.
+Duplicatas ou retrocessos inutilizam o relógio afetado; não são corrigidos.
+Posição com timestamps ausentes não é usada no match. Tempo ou Brake ausente
+no carro interrompe a sequência observável.
+
+### Transições e episódios
+
+`False → True` gera BrakeOn entre a última amostra False e a primeira True.
+`True → False` gera BrakeOff entre a última True e a primeira False.
+Os limites são observações, e a largura de cada intervalo é
+`UpperTimeSeconds - LowerTimeSeconds`. O instante exato da transição permanece
+desconhecido. Para episódios completos:
+
+```text
+BrakeDurationMinSeconds = BrakeOffLowerTimeSeconds - BrakeOnUpperTimeSeconds
+BrakeDurationMaxSeconds = BrakeOffUpperTimeSeconds - BrakeOnLowerTimeSeconds
+```
+
+Esses limites pressupõem que não houve pulsos adicionais invisíveis entre
+amostras consecutivas. A telemetria amostrada não permite provar continuidade
+física nem detectar todos os pulsos menores que o intervalo de aquisição.
+Brake é booleano; esta etapa não classifica a intensidade da frenagem.
+
+Primeira amostra True, última amostra True, valores desconhecidos e gaps geram
+episódios incompletos, com limites não observados e durações nulos. O status e
+`EventLimitations` indicam a causa. Os primeiros/últimos True observados ficam
+registrados mesmo nesses fragmentos. Pulsos curtos não são unidos ou descartados.
+`--max-gap-seconds`, inicialmente **1,0 s**, define uma política operacional:
+intervalos maiores interrompem a continuidade. Não é uma propriedade física
+validada; mudar esse parâmetro pode alterar contagens e completude.
+
+### Posições observadas e incerteza
+
+Após detectar a transição, procura-se a amostra pos mais próxima do limite
+superior: primeiro True para BrakeOn e primeiro False para BrakeOff. Empates
+escolhem a posição anterior. O delta assinado é **pos − car**, em milissegundos;
+positivo indica posição posterior à amostra do carro. As coordenadas X/Y/Z e o
+Status são preservados nas unidades originais, junto com tempo e índice raw.
+
+Também são salvas as posições imediatamente em/antes do limite inferior e
+em/depois do superior (`BeforePosition*` / `AfterPosition*`). Todo o intervalo
+de transição deve ter cobertura; gaps de posição maiores que `max_gap_seconds`
+ou coordenadas inválidas nessa cobertura deixam a posição associada nula, com
+motivo explícito. Vizinhas disponíveis continuam registradas para auditoria.
+Não se extrapola nem se interpola. O aviso `matched_warning` é emitido acima
+de `--position-warning-ms`, inicialmente **150 ms**; a posição real é mantida.
+
+Delta pequeno, inclusive zero, não prova a localização exata do início/fim da
+frenagem: ainda existe o intervalo de transição do carro e a incerteza da fonte.
+`Distance` integrado não é usado; não se calcula distância de frenagem nem se
+substitui distância percorrida por uma reta entre coordenadas.
+
+### Persistência, auditoria e reexecução
+
+O Parquet contém uma linha por episódio ou fragmento incompleto, identidade da
+volta, segmento, número do evento, limites temporais, durações, posições e
+amostras vizinhas, índices raw e status. Não contém uma cópia dos streams nem
+features de curva. `processing.json` registra parâmetros, hashes, versões,
+contagens e qualidade por volta, inclusive falhas/voltas sem eventos.
+
+Mediana e máximo dos deltas no JSON usam valores **absolutos**, agrupando
+BrakeOn e BrakeOff associados. Os percentuais até 50/100/150/250 ms têm como
+denominador todas as transições observadas, incluindo aquelas sem posição;
+transições censuradas ficam fora desse denominador. Não há quality score.
+
+Sem force, só há skip se coincidirem o hash da seleção, hashes dos raw
+consultados (incluindo ausências), parâmetros e versão do algoritmo, e se o
+hash da saída conferir com o JSON. Qualquer mudança regenera automaticamente.
+`--force` sempre regenera. Cada escrita é atômica; o JSON é gravado depois do
+Parquet e identifica seu hash, permitindo detectar uma execução interrompida.
+Ao mudar a metodologia em código, atualize `ALGORITHM_VERSION`.
+Use um processo por sessão/raiz; não há lock para escritores concorrentes.
+
+`success` indica ausência de limitações registradas; `partial` preserva resultados
+com gaps, episódios incompletos, posições sem match ou avisos temporais; `failed`
+indica impossibilidade de processar as voltas. Esses estados não são notas de
+qualidade científica. A CLI retorna **0** para sucesso (ou seu skip), **1** para
+partial/failed, inclusive no skip, e **2** para argumentos inválidos.
+Raw, manifesto e qualifying processed permanecem intactos.
+
+### Conferência local: Monza 2026, round 13, Q
+
+Foram persistidos **675 episódios** de 96 push laps: 654 completos e 21
+incompletos. Car/pos somam 29.783/30.688 amostras, sem timestamps ausentes,
+duplicados ou retrocessos. Há 65 gaps car e 50 gaps pos superiores a 1 s.
+Os incompletos incluem 10 sem início devido a gap, 10 sem fim devido a gap e
+1 iniciado antes da primeira amostra. Fragmentos separados por gap não
+representam necessariamente frenagens físicas diferentes.
+
+| Medida | HAM, volta 14 | LEC, volta 17 |
+| --- | ---: | ---: |
+| Amostras car / pos | 309 / 313 | 307 / 311 |
+| Episódios completos / incompletos | 7 / 0 | 8 / 0 |
+| Mediana do intervalo car | 240 ms | 240 ms |
+| Primeiro BrakeOn, relativo à volta | [8,493; 8,693] s | [8,335; 8,735] s |
+| Primeiro BrakeOff, relativo à volta | [11,573; 11,773] s | [11,495; 11,775] s |
+| Duração mínima / máxima | 2,880 / 3,280 s | 2,760 / 3,440 s |
+| Posição XYZ associada ao início | (−687; 7313; 1913) | (−697; 7185; 1912) |
+| Delta pos − primeiro True | +121 ms | 0 ms |
+| Posição XYZ associada ao fim | (−303; 8321; 1920) | (−380; 8307; 1920) |
+| Delta pos − primeiro False | +80 ms | +21 ms |
+| Mediana / máximo do delta absoluto, todos os eventos | 80 / 180 ms | 70,5 / 219 ms |
+
+As referências anteriores foram reproduzidas sem hardcode. HAM tem origem da
+volta em SessionTime=4389,162 s e LEC em 4386,760 s. Portanto, o primeiro
+BrakeOn usa [4397,655; 4397,855] e [4395,095; 4395,495] nos campos principais,
+respectivamente; os campos relativos mantêm os valores da tabela.
+
+Das 1.329 transições observadas na sessão, 1.324 têm posição (99,62%); cinco
+ficam sem associação por gap de posição. Mediana/máximo do delta absoluto:
+66/246 ms. Há 112 matches acima do aviso de 150 ms. A sessão retorna `partial`
+(código 1), com 86 voltas com avisos e 10 sem avisos; nenhuma volta foi rejeitada.
+Todas as posições salvas foram conferidas contra as linhas raw, e os 101
+arquivos de entrada conservaram hashes e timestamps. Skip, force, `--all` e
+mudança de parâmetro foram conferidos nos dados reais, com FastF1, rede e cache
+bloqueados durante a execução. Não foram criados testes automatizados.
+
+Os eventos e suas posições originais estão preparados para estudar regiões de
+curvas usando `circuit.parquet` e a trajetória X/Y. Essa associação ainda não
+foi implementada: o marcador da curva não define seus limites nem o início da
+frenagem, e escolher apenas o marcador mais próximo pode ser insuficiente.
+
 ## Uso por Python
 
 ```python
@@ -798,6 +976,7 @@ arquivo ao usar a biblioteca diretamente, chame
 `configure_logging(Settings())`, de `f1_analysis.utils.logging` e
 `f1_analysis.config.settings`.
 
-Monza 2024 já tem telemetria car/pos para as 75 push laps atuais. Alinhamento e
-reamostragem espacial desses streams permanecem etapas posteriores, conforme
-solicitação.
+O processamento de eventos também pode ser chamado por
+`f1_analysis.processing.telemetry.pipeline.process_telemetry_events(2026, 13)`.
+A direção metodológica atual preserva as amostras e trabalha por eventos;
+reamostragem espacial de 5 metros não faz parte da proposta implementada.
