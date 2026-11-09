@@ -9,26 +9,33 @@ from datetime import UTC, datetime
 from io import BytesIO
 
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 from f1_analysis.config.settings import Settings
 from f1_analysis.processing.qualifying_laps import processed_qualifying_path
 from f1_analysis.processing.telemetry.braking_events import (
-    EVENT_SCHEMA,
+    EVENT_FIELDS,
     IDENTITY_FIELDS,
     detect_braking_events,
 )
 from f1_analysis.processing.telemetry.position_matching import (
-    POSITION_SCHEMA,
+    POSITION_FIELDS,
     match_positions,
     position_quality,
 )
 from f1_analysis.processing.telemetry.temporal_validation import Parameters, validate_streams
 from f1_analysis.utils.paths import SessionKey, telemetry_path
 from f1_analysis.utils.push_selection import _identity, _identity_keys, load_push_selection
-from f1_analysis.utils.storage import json_value, read_json, write_json, write_parquet
+from f1_analysis.utils.storage import atomic_target, json_value, read_json, write_json
 
 logger = logging.getLogger(__name__)
-ALGORITHM_VERSION = "1"
+ALGORITHM_VERSION = "2"
+SCHEMA_VERSION = "2"
+EVENT_SCHEMA = pa.schema(
+    EVENT_FIELDS + POSITION_FIELDS,
+    metadata={b"f1_analysis.event_schema_version": SCHEMA_VERSION.encode("ascii")},
+)
 
 
 def _selection_failure(summary: dict, item: dict, code: str, error: str) -> None:
@@ -127,6 +134,7 @@ def process_telemetry_events(
         contents[item["selection_row"]] = content
     provenance = {
         "algorithm_version": ALGORITHM_VERSION,
+        "schema_version": SCHEMA_VERSION,
         "parameters": asdict(parameters),
         "selection_path": source.relative_to(settings.project_root).as_posix(),
         "selection_sha256": summary["selection_sha256"],
@@ -230,16 +238,17 @@ def process_telemetry_events(
         if audit["incomplete_braking_events"]:
             issues.append("incomplete_events")
         if any(
-            e[f"{edge}PositionMatchStatus"] != "matched"
+            e[f"{edge}PositionWindowStatus"] != "covered"
             for e in events
-            for edge in ("BrakeOn", "BrakeOff")
+            for edge in ("BrakeStart", "BrakeEnd")
         ):
-            issues.append("position_matching_limitations")
+            issues.append("position_window_limitations")
         audit["warnings"] = issues
         audit["status"] = "partial" if issues else "success"
 
-    schema = {**EVENT_SCHEMA, **POSITION_SCHEMA}
-    frame = pd.DataFrame(all_events).reindex(columns=list(schema)).astype(schema)
+    # Schema explícito inclusive para datasets vazios, listas vazias e listas nulas.
+    # Não deixe o pandas inferir object/string para as estruturas aninhadas.
+    table = pa.Table.from_pylist(json_value(all_events), schema=EVENT_SCHEMA)
     statuses = Counter(audit["status"] for audit in audits)
     status = (
         "failed"
@@ -255,13 +264,36 @@ def process_telemetry_events(
         status=status,
         action="written",
         force=force,
-        event_rows=len(frame),
+        event_rows=table.num_rows,
+        event_columns=table.num_columns,
         laps=audits,
         lap_status_counts=dict(statuses),
         position_quality=position_quality(all_events),
-        time_units="seconds; position deltas in milliseconds (position - upper car sample)",
+        time_units="session/lap timestamps in seconds; car/position sample gaps in milliseconds",
         coordinate_units="original raw X/Y/Z units; no conversion or distance calculation",
-        continuity_policy="Split car at gaps > max_gap_seconds; reject position gaps > same limit",
+        continuity_policy=(
+            "Split car at gaps > max_gap_seconds; flag position gaps, retaining samples"
+        ),
+        position_window_policy=(
+            "Last pos strictly before earliest, all pos inside the closed interval, "
+            "first pos strictly after latest; no nearest representative. "
+            "Null list: undeterminable window. Empty list: observed transition without pos samples."
+        ),
+        car_gap_policy=(
+            "Episode maximum uses only consecutive True samples within the observed fragment; "
+            "excludes start/end transition gaps and gaps that split fragments. "
+            "Null when fewer than two True samples were observed."
+        ),
+        time_reference_policy=(
+            "TimeReference identifies the validated clock used for detection, durations and gaps. "
+            "On fallback to Time, unusable car SessionTime bounds stay null; "
+            "never relabel lap time."
+        ),
+        deprecated_parameters={
+            "position_warning_ms": (
+                "Accepted and fingerprinted for CLI compatibility; unused by windows"
+            )
+        },
         sampling_limitation=(
             "Intervals assume no unobserved brake toggles between adjacent samples. "
             "Shorter pulses and motion between position samples remain unobserved."
@@ -269,7 +301,8 @@ def process_telemetry_events(
     )
     # O JSON é o recibo da versão exata do Parquet. Uma interrupção entre escritas
     # deixa hashes divergentes e obriga regeneração na execução seguinte.
-    write_parquet(frame, output, force=True)
+    with atomic_target(output) as temporary:
+        pq.write_table(table, temporary)
     summary["output_sha256"] = hashlib.sha256(output.read_bytes()).hexdigest()
     write_json(summary, metadata_path, force=True)
     logger.info(
@@ -278,6 +311,6 @@ def process_telemetry_events(
         round_number,
         status,
         dict(statuses),
-        len(frame),
+        table.num_rows,
     )
     return json_value(summary)

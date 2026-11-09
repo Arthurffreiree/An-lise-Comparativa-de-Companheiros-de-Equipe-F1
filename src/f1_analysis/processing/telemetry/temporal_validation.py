@@ -12,6 +12,7 @@ CLOCK_EPSILON_SECONDS = 1e-6
 @dataclass(frozen=True)
 class Parameters:
     max_gap_seconds: float = 1.0
+    # Compatibilidade da CLI/proveniência; a Etapa 4.1 não calcula nearest/delta.
     position_warning_ms: float = 150.0
 
     def __post_init__(self) -> None:

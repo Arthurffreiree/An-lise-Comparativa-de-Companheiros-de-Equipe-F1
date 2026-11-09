@@ -17,6 +17,8 @@ Depois dela, foram encontrados novos dados locais de Monza 2026, round 13, Q,
 com 96 push laps e suas telemetrias. A Etapa 4 processou esses arquivos e salvou
 675 episódios de frenagem. As validações anteriores à limpeza, inclusive Monza
 2024, são históricas; seus arquivos não foram restaurados por esta etapa.
+Em 2026-11-09, a Etapa 4.1 regenerou esses mesmos episódios no schema versão 2,
+com 32 colunas e janelas de posições aninhadas; raw e seleção foram preservados.
 
 ## Instalação
 
@@ -778,7 +780,7 @@ preservados. Os resultados são dos arquivos persistidos, não apenas em memóri
 Após force, as oito colunas de identidade/proveniência foram conferidas nos 75
 Parquets. Ruff check e format --check passaram. Não foram criados testes automatizados.
 
-## Processamento temporal e eventos de frenagem — Etapa 4
+## Processamento temporal e eventos de frenagem — Etapas 4 e 4.1
 
 `processing/telemetry/` lê somente a seleção vigente de
 `data/processed/laps/season=YYYY/round=RR/Q/qualifying_laps.parquet` e as
@@ -793,11 +795,15 @@ não geram eventos. Segmento e seleção vêm do processed atual.
 python scripts/process_telemetry_events.py --season 2026 --round 13
 python scripts/process_telemetry_events.py --season 2026 --round 13 --force
 python scripts/process_telemetry_events.py --season 2026 --all
-python scripts/process_telemetry_events.py --season 2026 --round 13 --max-gap-seconds 1.0 --position-warning-ms 150
+python scripts/process_telemetry_events.py --season 2026 --round 13 --max-gap-seconds 1.0
 ```
 
 `--all` descobre somente os rounds com qualifying processed local.
 `--project-root` e `F1_ANALYSIS_ROOT` seguem as configurações existentes.
+O argumento antigo `--position-warning-ms` continua aceito e registrado na
+proveniência, mas não tem efeito sobre janelas: não se calcula mais nearest
+ou delta de uma posição representativa. Mudar esse argumento ainda invalida
+o fingerprint, para manter o registro consistente com os parâmetros fornecidos.
 Não há carga de sessão, importação de FastF1, uso de cache ou acesso à rede.
 Saídas da sessão:
 
@@ -826,71 +832,150 @@ A margem numérica de comparação de origens é 1 microssegundo, sem significad
 de precisão espacial.
 
 As durações mantêm seu tipo original na entrada e viram segundos por
-`.dt.total_seconds()` apenas no resultado. `TimeReference` identifica o relógio
-dos campos `*TimeSeconds`; `*LapTimeSeconds` conserva o `Time` relativo à volta.
+`.dt.total_seconds()` apenas no resultado. `*SessionTimeSeconds` identifica
+explicitamente o tempo de sessão; `*LapTimeSeconds` conserva o `Time` relativo
+à volta. `TimeReference` indica o relógio validado usado na detecção, duração,
+gaps e seleção das janelas. No fallback existente para Time, os limites de
+SessionTime inutilizáveis ficam nulos; tempo de volta nunca é renomeado como
+tempo de sessão. Os dois referenciais permanecem no schema.
 Duplicatas ou retrocessos inutilizam o relógio afetado; não são corrigidos.
 Posição com timestamps ausentes não é usada no match. Tempo ou Brake ausente
 no carro interrompe a sequência observável.
 
 ### Transições e episódios
 
-`False → True` gera BrakeOn entre a última amostra False e a primeira True.
-`True → False` gera BrakeOff entre a última True e a primeira False.
+`False → True` gera BrakeStart entre a última amostra False e a primeira True.
+`True → False` gera BrakeEnd entre a última True e a primeira False.
 Os limites são observações, e a largura de cada intervalo é
-`UpperTimeSeconds - LowerTimeSeconds`. O instante exato da transição permanece
+`Latest − Earliest`. O instante exato da transição permanece
 desconhecido. Para episódios completos:
 
 ```text
-BrakeDurationMinSeconds = BrakeOffLowerTimeSeconds - BrakeOnUpperTimeSeconds
-BrakeDurationMaxSeconds = BrakeOffUpperTimeSeconds - BrakeOnLowerTimeSeconds
+BrakeDurationMinSeconds = BrakeEndEarliestSessionTimeSeconds - BrakeStartLatestSessionTimeSeconds
+BrakeDurationMaxSeconds = BrakeEndLatestSessionTimeSeconds - BrakeStartEarliestSessionTimeSeconds
 ```
 
-Esses limites pressupõem que não houve pulsos adicionais invisíveis entre
+No fallback validado para Time, a mesma diferença usa os limites relativos à
+volta. São durações compatíveis com as observações, não intervalos estatísticos
+de confiança. Esses limites pressupõem que não houve pulsos adicionais invisíveis entre
 amostras consecutivas. A telemetria amostrada não permite provar continuidade
 física nem detectar todos os pulsos menores que o intervalo de aquisição.
 Brake é booleano; esta etapa não classifica a intensidade da frenagem.
 
 Primeira amostra True, última amostra True, valores desconhecidos e gaps geram
 episódios incompletos, com limites não observados e durações nulos. O status e
-`EventLimitations` indicam a causa. Os primeiros/últimos True observados ficam
-registrados mesmo nesses fragmentos. Pulsos curtos não são unidos ou descartados.
+`EventLimitations` indicam a causa. Os índices raw dos primeiros/últimos True
+observados permitem recuperar seus tempos, mesmo nesses fragmentos. As quatro
+colunas temporais redundantes First/LastObservedBrake foram removidas após
+conferir essa recuperação nos episódios completos e incompletos.
+Pulsos curtos não são unidos ou descartados.
 `--max-gap-seconds`, inicialmente **1,0 s**, define uma política operacional:
 intervalos maiores interrompem a continuidade. Não é uma propriedade física
 validada; mudar esse parâmetro pode alterar contagens e completude.
 
-### Posições observadas e incerteza
+### Schema de eventos — versão 2, Etapa 4.1
 
-Após detectar a transição, procura-se a amostra pos mais próxima do limite
-superior: primeiro True para BrakeOn e primeiro False para BrakeOff. Empates
-escolhem a posição anterior. O delta assinado é **pos − car**, em milissegundos;
-positivo indica posição posterior à amostra do carro. As coordenadas X/Y/Z e o
-Status são preservados nas unidades originais, junto com tempo e índice raw.
+A saída tem **32 colunas principais**, incluindo duas listas nativas
+`list<struct<...>>`. Continua sendo um único Parquet da sessão, com uma linha por
+episódio. O detector, a seleção científica e as regras de censura permanecem os
+mesmos; a representação de posições agora cobre toda a janela observada.
+Nomes antigos BrakeOn/BrakeOff, coordenadas individuais Before/After/Nearest,
+PositionMatchStatus e PositionTimeDeltaMs não fazem parte do novo schema.
 
-Também são salvas as posições imediatamente em/antes do limite inferior e
-em/depois do superior (`BeforePosition*` / `AfterPosition*`). Todo o intervalo
-de transição deve ter cobertura; gaps de posição maiores que `max_gap_seconds`
-ou coordenadas inválidas nessa cobertura deixam a posição associada nula, com
-motivo explícito. Vizinhas disponíveis continuam registradas para auditoria.
-Não se extrapola nem se interpola. O aviso `matched_warning` é emitido acima
-de `--position-warning-ms`, inicialmente **150 ms**; a posição real é mantida.
+| Coluna(s) | Significado |
+| --- | --- |
+| `Season`, `Round`, `Session` | Temporada, número do GP e sessão Q |
+| `Driver`, `DriverNumber` | Sigla e número do piloto; o número permanece string |
+| `LapNumber`, `QualifyingSegment` | Volta e segmento da seleção processed vigente |
+| `EventNumber` | Número do episódio dentro da volta; não identifica curva |
+| `TimeReference` | Relógio validado: SessionTime ou fallback Time |
+| `EventStatus`, `EventLimitations` | Completude e motivos de censura existentes, preservados |
+| `FirstObservedBrakeCarRawRowIndex` | Índice raw do primeiro True observado |
+| `LastObservedBrakeCarRawRowIndex` | Índice raw do último True observado |
+| `BrakeStartEarliestSessionTimeSeconds`, `BrakeStartEarliestLapTimeSeconds` | Último False antes do acionamento, nos dois relógios |
+| `BrakeStartLatestSessionTimeSeconds`, `BrakeStartLatestLapTimeSeconds` | Primeiro True, nos dois relógios |
+| `BrakeEndEarliestSessionTimeSeconds`, `BrakeEndEarliestLapTimeSeconds` | Último True antes da liberação, nos dois relógios |
+| `BrakeEndLatestSessionTimeSeconds`, `BrakeEndLatestLapTimeSeconds` | Primeiro False após a liberação, nos dois relógios |
+| `BrakeDurationMinSeconds`, `BrakeDurationMaxSeconds` | Limites da duração; nulos nos episódios sem limites suficientes |
+| `BrakeStartCarSampleGapMs` | Gap entre último False e primeiro True |
+| `BrakeEndCarSampleGapMs` | Gap entre último True e primeiro False |
+| `BrakeEpisodeMaxCarSampleGapMs` | Maior gap entre pares consecutivos True → True do fragmento observado |
+| `BrakeStartPositions`, `BrakeEndPositions` | Listas das posições observadas nas janelas de início/fim |
+| `BrakeStartPositionWindowStatus`, `BrakeEndPositionWindowStatus` | Cobertura e limitações de cada janela |
+| `BrakeStartPositionWindowMaxGapMs`, `BrakeEndPositionWindowMaxGapMs` | Maior gap entre posições consecutivas de cada lista |
 
-Delta pequeno, inclusive zero, não prova a localização exata do início/fim da
-frenagem: ainda existe o intervalo de transição do carro e a incerteza da fonte.
-`Distance` integrado não é usado; não se calcula distância de frenagem nem se
-substitui distância percorrida por uma reta entre coordenadas.
+Todos os índices são posições **zero-based no Parquet raw empilhado**, antes da
+separação car/pos. Inteiros usam int64, tempos/gaps/coordenadas usam float64 e
+rótulos usam string no schema Arrow. Campos indisponíveis são nulos.
+
+O máximo interno car **exclui** os gaps das transições e aqueles que separaram
+fragmentos por ultrapassar `max_gap_seconds`. Ele é nulo quando há só um True,
+pois não existe um par interno para medir; não é substituído por zero. Os gaps
+das transições também são nulos quando a respectiva transição não foi observada.
+Essa interpretação não muda EventStatus ou EventLimitations.
+
+### Janelas de posições observadas
+
+Para cada intervalo fechado `[Earliest, Latest]`, são armazenados, em ordem:
+
+1. `before`: a última posição **estritamente anterior** a Earliest, se existir.
+2. `inside`: **todas** as posições dentro do intervalo, incluindo coincidências
+   com os limites, sem limite arbitrário de quantidade.
+3. `after`: a primeira posição **estritamente posterior** a Latest, se existir.
+
+Não há seleção de uma posição representativa. Ambas as listas têm exatamente
+o mesmo tipo de elemento, definido explicitamente em PyArrow:
+
+| Campo do elemento | Tipo Arrow | Significado |
+| --- | --- | --- |
+| `Role` | string | before, inside ou after |
+| `RawRowIndex` | int64 | Posição original da linha pos no raw |
+| `SessionTimeSeconds` | float64 | SessionTime original convertido em segundos |
+| `LapTimeSeconds` | float64 | Time original convertido em segundos |
+| `X`, `Y`, `Z` | float64 | Coordenadas nas unidades originais |
+| `DeltaFromPreviousMs` | float64 | Gap desde a posição anterior **dentro da lista**; nulo na primeira |
+| `Status` | string | Status original, como OnTrack |
+
+Não se arredondam timestamps, interpolam posições ou criam novas amostras.
+A mesma posição real pode aparecer em janelas de eventos distintos; não se
+duplica uma amostra dentro da mesma janela. `WindowMaxGapMs` é nulo quando há
+menos de duas posições. Coordenadas ausentes/inválidas ficam nulas, com aviso;
+o registro da amostra e seu índice são preservados.
+
+| WindowStatus | Interpretação |
+| --- | --- |
+| `covered` | Existem vizinhas estritas antes e depois do intervalo |
+| `partial_coverage` | Falta pelo menos uma dessas vizinhas; preserva todas as disponíveis |
+| `unobserved_transition` | Sem limites observados: lista nula |
+| `no_position_samples` | Transição delimitada, mas stream pos vazio: lista vazia `[]` |
+| `invalid_pos_timestamps`, `unverified_clock_origin`, `no_car_clock` | Não é possível selecionar com segurança: lista nula |
+| Sufixo `;data_gap` | Há gap > max_gap_seconds na lista, mesmo com ambas as extremidades |
+| Sufixos `;invalid_coordinates`, `;invalid_position_status` | Defeitos nos canais observados; amostras continuam na lista |
+
+Os sufixos podem coexistir. `covered` informa cobertura, **não precisão**.
+Lista nula significa janela indeterminável; lista vazia significa janela
+definida sem posições disponíveis. Episódios incompletos continuam no Parquet;
+se uma transição foi observada e a outra não, apenas a não observada fica nula.
+
+**A janela não determina o ponto exato de acionamento/liberação do freio.**
+Persistem a incerteza entre amostras e as limitações da fonte. `Distance`
+integrado não é usado; não se calcula distância de frenagem nem se substitui
+distância percorrida por uma reta entre coordenadas.
 
 ### Persistência, auditoria e reexecução
 
-O Parquet contém uma linha por episódio ou fragmento incompleto, identidade da
-volta, segmento, número do evento, limites temporais, durações, posições e
-amostras vizinhas, índices raw e status. Não contém uma cópia dos streams nem
-features de curva. `processing.json` registra parâmetros, hashes, versões,
-contagens e qualidade por volta, inclusive falhas/voltas sem eventos.
+Não há novos arquivos por piloto, posição ou transição. O schema Arrow explícito
+é usado mesmo para datasets vazios ou colunas inteiramente nulas, sem serializar
+as listas como texto JSON. `processing.json` registra parâmetros, hashes,
+versões, contagens e qualidade por volta, inclusive falhas/voltas sem eventos.
+A escrita reutiliza o mecanismo atômico existente.
 
-Mediana e máximo dos deltas no JSON usam valores **absolutos**, agrupando
-BrakeOn e BrakeOff associados. Os percentuais até 50/100/150/250 ms têm como
-denominador todas as transições observadas, incluindo aquelas sem posição;
-transições censuradas ficam fora desse denominador. Não há quality score.
+Os antigos indicadores de nearest foram substituídos por contagens dos status
+das janelas, listas nulas/vazias, janelas com inside, gaps e total de referências
+de posições. `median_position_window_max_gap_ms` é a mediana dos máximos por
+janela com pelo menos duas posições. O percentual de transições com ambas as
+vizinhas usa todas as transições observadas como denominador e inclui janelas
+com aviso de gap; não é percentual de posições precisas. Não há quality score.
 
 Sem force, só há skip se coincidirem o hash da seleção, hashes dos raw
 consultados (incluindo ausências), parâmetros e versão do algoritmo, e se o
@@ -898,16 +983,82 @@ hash da saída conferir com o JSON. Qualquer mudança regenera automaticamente.
 `--force` sempre regenera. Cada escrita é atômica; o JSON é gravado depois do
 Parquet e identifica seu hash, permitindo detectar uma execução interrompida.
 Ao mudar a metodologia em código, atualize `ALGORITHM_VERSION`.
+Na Etapa 4.1, `ALGORITHM_VERSION=2` e `SCHEMA_VERSION=2` invalidam automaticamente
+a saída antiga de 73 colunas. A versão de schema também fica nos metadados Arrow.
 Use um processo por sessão/raiz; não há lock para escritores concorrentes.
 
 `success` indica ausência de limitações registradas; `partial` preserva resultados
-com gaps, episódios incompletos, posições sem match ou avisos temporais; `failed`
+com gaps, episódios incompletos ou limitações das janelas; `failed`
 indica impossibilidade de processar as voltas. Esses estados não são notas de
 qualidade científica. A CLI retorna **0** para sucesso (ou seu skip), **1** para
 partial/failed, inclusive no skip, e **2** para argumentos inválidos.
 Raw, manifesto e qualifying processed permanecem intactos.
 
-### Conferência local: Monza 2026, round 13, Q
+### Conferência da Etapa 4.1: Monza 2026, round 13, Q
+
+Em 2026-11-09, foram regenerados os 675 episódios das mesmas 96 push laps,
+agora com **32 colunas**: 654 completos e 21 incompletos. A comparação com a
+saída anterior encontrou **zero alterações** nas identidades, números dos
+episódios, status, limitações, oito limites temporais e durações. Os tempos
+First/Last removidos foram reconstruídos pelos índices raw, incluindo todos
+os incompletos. Há 72 fragmentos com só um True e máximo interno nulo.
+
+As listas contêm 4.145 referências de posições reais em 1.329 janelas
+observáveis. Dessas, 1.145 têm inside (até três nesta sessão); cinco têm gap
+relevante e mantêm todas as posições com `covered;data_gap`. As outras 1.324
+são `covered`. Há 21 listas nulas por transição não observada e nenhuma vazia.
+Todas as janelas observáveis têm ambas as vizinhas estritas; não houve caso
+real de `partial_coverage` por ausência de vizinha nesta sessão. Mediana dos
+máximos de gap por janela: 340 ms; maior gap: 1.180 ms.
+
+HAM, volta 14, episódio 1: início **8,493–8,693 s**, fim **11,573–11,773 s**,
+duração **2,880–3,280 s**, gaps de início/fim **200/200 ms**, máximo interno
+**480 ms**. A janela inicial é:
+
+| Role | RawRowIndex | SessionTime (s) | LapTime (s) | X | Y | Z | Gap anterior (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| before | 63 | 4397,616 | 8,454 | −716 | 6967 | 1911 | nulo |
+| after | 66 | 4397,976 | 8,814 | −687 | 7313 | 1913 | 360 |
+
+Ambas têm Status=OnTrack. O Z=1911 da primeira posição foi confirmado no raw;
+o exemplo fornecido na solicitação era ilustrativo. No fim desse episódio,
+a posição em 11,573 s pertence a inside por coincidir com Earliest; a vizinha
+before estrita é a de 11,313 s, e after é a de 11,853 s.
+
+Exemplo com várias inside: GAS, volta 2, episódio 6, liberação entre
+73,056 e 73,455 s:
+
+| Role | RawRowIndex | SessionTime (s) | LapTime (s) | X | Y | Z | Gap anterior (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| before | 557 | 1320,234 | 72,966 | 792 | −5258 | 1844 | nulo |
+| inside | 559 | 1320,434 | 73,166 | 742 | −5368 | 1844 | 200 |
+| inside | 560 | 1320,654 | 73,386 | 676 | −5476 | 1844 | 220 |
+| after | 563 | 1320,914 | 73,646 | 536 | −5626 | 1842 | 260 |
+
+NOR, volta 3, episódio 5: a janela de fim conserva posições em 57,037 e
+58,157 s apesar do gap de 1.120 ms, com `covered;data_gap`. HAM, volta 8,
+episódios 1 e 2: o fim do primeiro e o início do segundo permanecem não
+observados pelo gap car; suas listas são nulas e os índices True preservados.
+
+Todas as 4.145 referências, roles, vizinhas estritas, amostras inside e gaps
+foram conferidos contra o raw, sem divergências ou duplicatas artificiais.
+PyArrow e Pandas preservaram valores e listas na leitura; Pandas retorna
+arrays de dicionários nas células, enquanto `Table.to_pylist()` retorna listas
+Python. O roundtrip Pandas → Arrow com schema explícito preservou os valores.
+
+A sessão continua `partial`, código 1, agora com 69 voltas com limitações e
+27 sem avisos. Essa diferença no resumo decorre da auditoria de janelas, que
+substituiu os avisos antigos de nearest; os **status dos episódios não mudaram**.
+Os 101 arquivos raw/seleção conservaram hashes e mtimes. Foram conferidos
+invalidação automática da versão 1, skip, force, --all e compatibilidade do
+parâmetro antigo, com rede, cache e FastF1 bloqueados. Ruff passou; não foram
+criados testes automatizados. Casos de stream pos vazio, relógio inválido ou
+vizinha ausente não ocorreram nos dados reais e foram revisados em código.
+
+### Conferência histórica da Etapa 4, schema versão 1
+
+Os números de nearest e nomes de colunas abaixo descrevem a validação de
+2026-10-14. Essa representação foi substituída pela Etapa 4.1 acima.
 
 Foram persistidos **675 episódios** de 96 push laps: 654 completos e 21
 incompletos. Car/pos somam 29.783/30.688 amostras, sem timestamps ausentes,

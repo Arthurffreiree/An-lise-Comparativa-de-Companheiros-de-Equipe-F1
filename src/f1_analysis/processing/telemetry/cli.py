@@ -24,7 +24,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--max-gap-seconds", type=float, default=1.0)
-    parser.add_argument("--position-warning-ms", type=float, default=150.0)
+    parser.add_argument(
+        "--position-warning-ms",
+        type=float,
+        default=150.0,
+        help="Compatibilidade com a Etapa 4; sem efeito nas janelas da Etapa 4.1",
+    )
     parser.add_argument("--project-root", type=Path)
     args = parser.parse_args(argv)
     if args.season < 1950 or (args.round is not None and args.round < 1):

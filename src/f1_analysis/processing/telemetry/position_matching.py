@@ -1,9 +1,11 @@
-"""Associe transições já detectadas a posições observadas, sem extrapolação."""
+"""Janelas com todas as posições observadas em torno de cada transição."""
 
 import math
 from bisect import bisect_left, bisect_right
+from collections import Counter
 
 import pandas as pd
+import pyarrow as pa
 
 from f1_analysis.processing.telemetry.temporal_validation import (
     CLOCK_EPSILON_SECONDS,
@@ -11,112 +13,139 @@ from f1_analysis.processing.telemetry.temporal_validation import (
     seconds,
 )
 
-POSITION_SCHEMA = {}
-for _edge in ("BrakeOn", "BrakeOff"):
-    POSITION_SCHEMA[f"{_edge}PositionMatchStatus"] = "string"
-    POSITION_SCHEMA[f"{_edge}PositionTimeDeltaMs"] = "float64"
-    for _side in ("", "Before", "After"):
-        _prefix = f"{_edge}{_side}Position"
-        POSITION_SCHEMA[f"{_prefix}RawRowIndex"] = "Int64"
-        POSITION_SCHEMA[f"{_prefix}SampleTimeSeconds"] = "float64"
-        POSITION_SCHEMA[f"{_prefix}Status"] = "string"
-        for _axis in ("X", "Y", "Z"):
-            POSITION_SCHEMA[f"{_prefix}{_axis}"] = "float64"
-
-
-def _valid_coordinates(sample: pd.Series) -> bool:
-    return all(
-        pd.api.types.is_number(sample.get(axis))
-        and not pd.api.types.is_bool(sample.get(axis))
-        and math.isfinite(sample[axis])
-        for axis in ("X", "Y", "Z")
+POSITION_TYPE = pa.struct(
+    [
+        pa.field("Role", pa.string()),
+        pa.field("RawRowIndex", pa.int64()),
+        pa.field("SessionTimeSeconds", pa.float64()),
+        pa.field("LapTimeSeconds", pa.float64()),
+        pa.field("X", pa.float64()),
+        pa.field("Y", pa.float64()),
+        pa.field("Z", pa.float64()),
+        pa.field("DeltaFromPreviousMs", pa.float64()),
+        pa.field("Status", pa.string()),
+    ]
+)
+POSITION_FIELDS = [
+    field
+    for edge in ("BrakeStart", "BrakeEnd")
+    for field in (
+        pa.field(f"{edge}Positions", pa.list_(POSITION_TYPE)),
+        pa.field(f"{edge}PositionWindowStatus", pa.string()),
+        pa.field(f"{edge}PositionWindowMaxGapMs", pa.float64()),
     )
+]
+
+
+def _coordinate(value: object) -> float | None:
+    if pd.api.types.is_number(value) and not pd.api.types.is_bool(value) and math.isfinite(value):
+        return value
+    return None
 
 
 def match_positions(
     events: list[dict], pos: pd.DataFrame, clock: str, availability: str, parameters: Parameters
 ) -> None:
-    times = seconds(pos, clock).tolist()
+    """Before/after são estritos; inside inclui os dois limites. Nunca descarte inside.
 
-    def record(event: dict, prefix: str, offset: int) -> None:
-        sample = pos.iloc[offset]
-        event[f"{prefix}RawRowIndex"] = int(sample.name)
-        event[f"{prefix}SampleTimeSeconds"] = times[offset]
-        status = sample.get("Status")
-        event[f"{prefix}Status"] = status if isinstance(status, str) else None
-        if _valid_coordinates(sample):
-            for axis in ("X", "Y", "Z"):
-                event[f"{prefix}{axis}"] = sample[axis]
+    null significa janela indeterminável; [] significa transição delimitada,
+    mas stream pos vazio. Defeitos de cobertura/coordenadas não removem amostras.
+    """
+    times = seconds(pos, clock).tolist()
+    session_times, lap_times = seconds(pos, "SessionTime"), seconds(pos, "Time")
+    clock_field = "SessionTime" if clock == "SessionTime" else "LapTime"
 
     for event in events:
-        for edge in ("BrakeOn", "BrakeOff"):
-            result = f"{edge}PositionMatchStatus"
+        for edge in ("BrakeStart", "BrakeEnd"):
+            status_field = f"{edge}PositionWindowStatus"
+            event[f"{edge}Positions"] = None
+            event[f"{edge}PositionWindowMaxGapMs"] = None
             lower, upper = (
-                event.get(f"{edge}LowerTimeSeconds"),
-                event.get(f"{edge}UpperTimeSeconds"),
+                event.get(f"{edge}Earliest{clock_field}Seconds"),
+                event.get(f"{edge}Latest{clock_field}Seconds"),
             )
-            if lower is None or upper is None:
-                event[result] = "unobserved_transition"
+            if lower is None or upper is None or pd.isna(lower) or pd.isna(upper):
+                event[status_field] = "unobserved_transition"
+                continue
+            if pos.empty:
+                event[f"{edge}Positions"] = []
+                event[status_field] = "no_position_samples"
                 continue
             if availability != "available":
-                event[result] = availability
+                event[status_field] = availability
                 continue
-            # Vizinhas que delimitam TODO o intervalo, não apenas a amostra upper.
-            before, after = bisect_right(times, lower) - 1, bisect_left(times, upper)
-            if before >= 0:
-                record(event, f"{edge}BeforePosition", before)
-            if after < len(times):
-                record(event, f"{edge}AfterPosition", after)
-            if before < 0 or after == len(times):
-                event[result] = "outside_position_coverage"
-                continue
-            covered = times[before : after + 1]
-            if any(
-                right - left > parameters.max_gap_seconds + CLOCK_EPSILON_SECONDS
-                for left, right in zip(covered, covered[1:], strict=False)
+
+            # [left, right) contém TODAS as posições dentro do intervalo fechado.
+            left, right = bisect_left(times, lower), bisect_right(times, upper)
+            start, stop = max(0, left - 1), min(len(pos), right + 1)
+            window = []
+            for offset in range(start, stop):
+                sample = pos.iloc[offset]
+                time = times[offset]
+                status = sample.get("Status")
+                window.append(
+                    {
+                        "Role": "before" if time < lower else "after" if time > upper else "inside",
+                        "RawRowIndex": int(sample.name),
+                        "SessionTimeSeconds": session_times.loc[sample.name],
+                        "LapTimeSeconds": lap_times.loc[sample.name],
+                        **{axis: _coordinate(sample.get(axis)) for axis in ("X", "Y", "Z")},
+                        "DeltaFromPreviousMs": (
+                            (time - times[offset - 1]) * 1000 if offset > start else None
+                        ),
+                        "Status": status if isinstance(status, str) else None,
+                    }
+                )
+            maximum = max((sample["DeltaFromPreviousMs"] for sample in window[1:]), default=None)
+            # covered descreve somente presença das duas vizinhas externas.
+            flags = ["covered" if left > 0 and right < len(pos) else "partial_coverage"]
+            if (
+                maximum is not None
+                and maximum > (parameters.max_gap_seconds + CLOCK_EPSILON_SECONDS) * 1000
             ):
-                event[result] = "position_data_gap"
-                continue
-            if any(not _valid_coordinates(pos.iloc[i]) for i in range(before, after + 1)):
-                event[result] = "invalid_position_coordinates"
-                continue
-            # Primeiro True/False observado = upper. Empate escolhe a amostra anterior.
-            nearest = min(
-                {max(0, after - 1), after},
-                key=lambda i: (round(abs(times[i] - upper), 9), times[i]),
-            )
-            record(event, f"{edge}Position", nearest)
-            delta = (times[nearest] - upper) * 1000
-            event[f"{edge}PositionTimeDeltaMs"] = delta
-            event[result] = (
-                "matched_warning"
-                if abs(delta) > parameters.position_warning_ms + CLOCK_EPSILON_SECONDS * 1000
-                else "matched"
-            )
+                flags.append("data_gap")
+            if any(sample[axis] is None for sample in window for axis in ("X", "Y", "Z")):
+                flags.append("invalid_coordinates")
+            if any(not sample["Status"] or not sample["Status"].strip() for sample in window):
+                flags.append("invalid_position_status")
+            event[f"{edge}Positions"] = window
+            event[f"{edge}PositionWindowMaxGapMs"] = maximum
+            event[status_field] = ";".join(flags)
 
 
 def position_quality(events: list[dict]) -> dict:
-    """Estatísticas absolutas; no Parquet, delta assinado = pos - car upper."""
-    deltas = pd.Series(
-        [
-            abs(event[f"{edge}PositionTimeDeltaMs"])
-            for event in events
-            for edge in ("BrakeOn", "BrakeOff")
-            if f"{edge}PositionTimeDeltaMs" in event
-        ],
-        dtype=float,
-    )
-    observed = sum(
-        f"{edge}UpperTimeSeconds" in event for event in events for edge in ("BrakeOn", "BrakeOff")
-    )
+    """Métricas de cobertura das janelas; nenhuma posição representativa/nearest."""
+    statuses = Counter()
+    gaps = []
+    null_windows = empty_windows = inside_windows = samples = 0
+    for event in events:
+        for edge in ("BrakeStart", "BrakeEnd"):
+            statuses[event[f"{edge}PositionWindowStatus"]] += 1
+            window = event[f"{edge}Positions"]
+            if window is None:
+                null_windows += 1
+                continue
+            empty_windows += not window
+            samples += len(window)
+            inside_windows += any(sample["Role"] == "inside" for sample in window)
+            if (gap := event[f"{edge}PositionWindowMaxGapMs"]) is not None:
+                gaps.append(gap)
+    observed = sum(statuses.values()) - statuses["unobserved_transition"]
+    bracketed = sum(count for status, count in statuses.items() if status.startswith("covered"))
     return {
         "observed_transitions": observed,
-        "matched_transitions": len(deltas),
-        "median_position_time_delta_ms": deltas.median() if len(deltas) else None,
-        "max_position_time_delta_ms": deltas.max() if len(deltas) else None,
-        "percent_observed_transitions_matched": 100 * len(deltas) / observed if observed else None,
-        "percent_observed_transitions_within_ms": {
-            str(limit): 100 * int(deltas.le(limit + 0.001).sum()) / observed if observed else None
-            for limit in (50, 100, 150, 250)
-        },
+        "position_window_status_counts": dict(statuses),
+        "null_position_windows": null_windows,
+        "empty_position_windows": empty_windows,
+        "bracketed_position_windows": bracketed,
+        "position_windows_with_inside_samples": inside_windows,
+        "stored_position_samples": samples,
+        "position_windows_with_data_gaps": sum(
+            count for status, count in statuses.items() if "data_gap" in status.split(";")
+        ),
+        "median_position_window_max_gap_ms": pd.Series(gaps, dtype=float).median()
+        if gaps
+        else None,
+        "max_position_window_gap_ms": max(gaps, default=None),
+        "percent_observed_transitions_bracketed": 100 * bracketed / observed if observed else None,
     }
