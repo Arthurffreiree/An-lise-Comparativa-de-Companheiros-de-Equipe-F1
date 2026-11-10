@@ -26,15 +26,22 @@ POSITION_TYPE = pa.struct(
         pa.field("Status", pa.string()),
     ]
 )
-POSITION_FIELDS = [
-    field
-    for edge in ("BrakeStart", "BrakeEnd")
-    for field in (
-        pa.field(f"{edge}Positions", pa.list_(POSITION_TYPE)),
-        pa.field(f"{edge}PositionWindowStatus", pa.string()),
-        pa.field(f"{edge}PositionWindowMaxGapMs", pa.float64()),
-    )
-]
+
+
+def position_fields(edges: tuple[str, str]) -> list[pa.Field]:
+    """Mesmo schema de janela para freio e acelerador."""
+    return [
+        field
+        for edge in edges
+        for field in (
+            pa.field(f"{edge}Positions", pa.list_(POSITION_TYPE)),
+            pa.field(f"{edge}PositionWindowStatus", pa.string()),
+            pa.field(f"{edge}PositionWindowMaxGapMs", pa.float64()),
+        )
+    ]
+
+
+POSITION_FIELDS = position_fields(("BrakeStart", "BrakeEnd"))
 
 
 def _coordinate(value: object) -> float | None:
@@ -44,7 +51,13 @@ def _coordinate(value: object) -> float | None:
 
 
 def match_positions(
-    events: list[dict], pos: pd.DataFrame, clock: str, availability: str, parameters: Parameters
+    events: list[dict],
+    pos: pd.DataFrame,
+    clock: str,
+    availability: str,
+    parameters: Parameters,
+    *,
+    edges: tuple[str, str] = ("BrakeStart", "BrakeEnd"),
 ) -> None:
     """Before/after são estritos; inside inclui os dois limites. Nunca descarte inside.
 
@@ -56,7 +69,7 @@ def match_positions(
     clock_field = "SessionTime" if clock == "SessionTime" else "LapTime"
 
     for event in events:
-        for edge in ("BrakeStart", "BrakeEnd"):
+        for edge in edges:
             status_field = f"{edge}PositionWindowStatus"
             event[f"{edge}Positions"] = None
             event[f"{edge}PositionWindowMaxGapMs"] = None
@@ -113,13 +126,15 @@ def match_positions(
             event[status_field] = ";".join(flags)
 
 
-def position_quality(events: list[dict]) -> dict:
+def position_quality(
+    events: list[dict], *, edges: tuple[str, str] = ("BrakeStart", "BrakeEnd")
+) -> dict:
     """Métricas de cobertura das janelas; nenhuma posição representativa/nearest."""
     statuses = Counter()
     gaps = []
     null_windows = empty_windows = inside_windows = samples = 0
     for event in events:
-        for edge in ("BrakeStart", "BrakeEnd"):
+        for edge in edges:
             statuses[event[f"{edge}PositionWindowStatus"]] += 1
             window = event[f"{edge}Positions"]
             if window is None:

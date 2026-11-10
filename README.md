@@ -1,11 +1,12 @@
 # F1 Analysis — infraestrutura de dados do TCC
 
 Projeto de análise de telemetria da Fórmula 1 cujo objetivo científico principal
-é **caracterizar o estilo de pilotagem em diferentes tipos de curva**. A previsão
+é **identificar, caracterizar e comparar estilos de pilotagem na Fórmula 1**,
+principalmente em diferentes tipos de curva. A previsão
 de desempenho entre companheiros será uma aplicação secundária, com avaliação
 de incerteza. Esta versão implementa coleta, armazenamento, cache, preparação
 local das voltas de classificação, coleta seletiva de telemetria e **validação
-temporal e detecção de episódios de frenagem nas amostras originais**.
+temporal e detecção de eventos de frenagem e acelerador nas amostras originais**.
 Regiões de curvas, perfis de pilotagem e Machine Learning permanecem etapas futuras.
 
 Para retomar o desenvolvimento em outra conversa do Codex, consulte
@@ -19,6 +20,9 @@ com 96 push laps e suas telemetrias. A Etapa 4 processou esses arquivos e salvou
 2024, são históricas; seus arquivos não foram restaurados por esta etapa.
 Em 2026-11-09, a Etapa 4.1 regenerou esses mesmos episódios no schema versão 2,
 com 32 colunas e janelas de posições aninhadas; raw e seleção foram preservados.
+Na mesma data, a Etapa 4.2 acrescentou 2.356 eventos de acelerador/condições dos
+pedais em um novo Parquet com 58 colunas. Os 675 braking events e sua proveniência
+continuam intactos. Os resultados atuais e suas limitações estão descritos abaixo.
 
 ## Instalação
 
@@ -109,6 +113,7 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   │   ├── circuits/
 │   │   └── manifest.json
 │   ├── processed/laps/             # voltas de Q com flags e motivos
+│   ├── processed/events/           # freio e acelerador, com metadados próprios
 │   └── features/                   # reservado para etapas futuras
 ├── logs/                           # criado automaticamente, ignorado pelo Git
 ├── src/f1_analysis/
@@ -126,7 +131,16 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   ├── processing/
 │   │   ├── __init__.py
 │   │   ├── qualifying_laps.py
-│   │   └── cli.py
+│   │   ├── cli.py
+│   │   └── telemetry/
+│   │       ├── temporal_validation.py
+│   │       ├── braking_events.py
+│   │       ├── position_matching.py
+│   │       ├── pipeline.py
+│   │       ├── cli.py
+│   │       ├── throttle_events.py
+│   │       ├── throttle_pipeline.py
+│   │       └── throttle_cli.py
 │   ├── config/settings.py
 │   └── utils/
 │       ├── paths.py
@@ -135,7 +149,9 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 ├── scripts/
 │   ├── collect_data.py
 │   ├── process_qualifying.py
-│   └── collect_push_telemetry.py
+│   ├── collect_push_telemetry.py
+│   ├── process_telemetry_events.py
+│   └── process_throttle_events.py
 ├── .gitignore
 ├── .python-version
 ├── README.md
@@ -1100,6 +1116,309 @@ curvas usando `circuit.parquet` e a trajetória X/Y. Essa associação ainda nã
 foi implementada: o marcador da curva não define seus limites nem o início da
 frenagem, e escolher apenas o marcador mais próximo pode ser insuficiente.
 
+## Eventos de acelerador e controle dos pedais — Etapa 4.2
+
+O processamento usa exclusivamente a seleção `IsPushLap` vigente e os Parquets
+raw locais. Reutiliza a validação temporal e o matcher de posições das etapas
+anteriores. Não importa FastF1, não acessa rede/cache e não modifica raw,
+manifesto, qualifying processed, `braking_events.parquet` ou seu `processing.json`.
+
+```powershell
+python scripts/process_throttle_events.py --season 2026 --round 13
+python scripts/process_throttle_events.py --season 2026 --round 13 --force
+python scripts/process_throttle_events.py --season 2026 --all
+```
+
+`--all` descobre rounds com qualifying processed local; `--project-root` escolhe
+outra raiz. Sem ativar a venv, use `.venv\Scripts\python.exe` no lugar de `python`.
+A CLI retorna 0 para sucesso, 1 para resultado parcial/falha e 2 para argumentos
+inválidos. Um resultado parcial pode ter Parquet e JSON gravados normalmente;
+consulte `status`, `laps`, `session_quality` e `position_quality` no JSON.
+
+### Configuração e agrupamento
+
+Todos os pilotos recebem os mesmos parâmetros. Os defaults são critérios
+operacionais iniciais, sujeitos a análise de sensibilidade, não limiares
+universais de técnica de pilotagem.
+
+| Opção CLI | Default | Regra |
+| --- | ---: | --- |
+| `--near-zero-throttle` | 2% | Próximo de zero: throttle ≤ 2 |
+| `--full-throttle` | 95% | Full throttle observado: throttle ≥ 95 |
+| `--minimum-reduction` | 10 pp | Queda acumulada mínima desde o máximo observado |
+| `--minimum-reapplication` | 10 pp | Subida acumulada mínima desde o mínimo observado |
+| `--overlap-throttle` | 10% | Overlap operacional: throttle estritamente > 10 |
+| `--max-gap-seconds` | 1 s | Gap acima disso interrompe a sequência |
+
+Os 2% preservam a distinção entre residual e acelerador parcial; 95% inclui
+retornos observados a 99%, sem exigir exatamente 100%. As amplitudes de 10 pp
+evitam transformar toda pequena oscilação em evento. O limite de overlap de
+10% separa uma faixa operacional dos valores baixos, sem excluir nenhum overlap
+positivo. O gap de 1 s mantém a convenção temporal já usada no projeto.
+
+Somente throttle numérico, finito e entre 0 e 100 é válido. Não há clipping,
+conversão de strings, preenchimento, smoothing ou interpolação. Ausência/valor
+inválido e gaps quebram sequências. Brake desconhecido quebra overlap/coasting,
+mas não impede detectar movimentos válidos do acelerador. Nenhum stream é
+ordenado ou deduplicado para corrigir problemas de entrada.
+
+`throttle_reduction` e `throttle_recovery` são movimentos **retrospectivos**,
+independentes de Brake. O detector acompanha extremos e exige a amplitude
+configurada para confirmar uma direção ou sua reversão. Extremos empatados
+usam a última amostra; patamares e pequenas reversões ficam no mesmo movimento.
+Uma queda relevante termina a recuperação parcial e inicia outra redução;
+uma subida relevante termina a redução e inicia outra recuperação. Reduções
+não precisam atingir zero. O agrupamento descreve amplitudes observadas, não
+uma trajetória necessariamente monotônica ou um comando contínuo do piloto.
+
+O início fica entre o extremo de referência e a primeira amostra posterior.
+`DetectionConfirmedCarRawRowIndex` identifica a amostra posterior que confirmou
+a amplitude. Portanto, o início retrospectivo não representa uma detecção
+disponível em tempo real. Se o extremo for a primeira amostra de um bloco e
+já estiver em throttle parcial, o início é desconhecido: a mudança pode ter
+começado antes dos dados disponíveis. Nessa borda, somente sair de 0 numa
+subida ou de 100 numa descida permite delimitar o início pela faixa válida.
+
+Na recuperação, `RecoveryExtent` distingue `partial` e `full_throttle`;
+`RecoveryOutcome` distingue `interrupted`, `full_throttle` e `incomplete`.
+Uma reaplicação pode ser simultaneamente parcial e interrompida. `incomplete`
+no outcome significa fim desconhecido por interrupção dos dados; `EventStatus`
+também considera início desconhecido. O fim de uma redução ou recuperação
+interrompida é delimitado pelo último extremo e a primeira amostra da reversão
+que será confirmada retrospectivamente. Gaps não são atravessados para ligar
+uma retomada a um retorno distante ao full throttle.
+
+### Full throttle e TimeToFullThrottle
+
+A recuperação que chega a full termina no primeiro cruzamento ascendente de
+95%. Nesse caso, `EventEndEarliest/Latest*` são exatamente os limites possíveis
+do retorno; não há colunas redundantes para o mesmo intervalo. Cada cruzamento
+observável é preservado. Se não houver reaplicação relevante delimitável, seu
+início fica nulo e a limitação é `reapplication_not_delimited`.
+
+`FullThrottleSampleCount` conta observações consecutivas acima do threshold a
+partir do cruzamento, podendo incluir amostras posteriores ao corpo do evento.
+`FullThrottleStatus=confirmed_samples` significa pelo menos duas observações;
+`isolated` significa uma observação seguida de valor abaixo do limite;
+`unconfirmed_boundary` significa uma observação antes de dados indisponíveis.
+`not_reached` identifica recuperações sem retorno. Mesmo a confirmação por
+amostras não comprova controle contínuo entre elas. Uma amplitude confirmada
+somente depois do primeiro cruzamento recebe a limitação explícita
+`amplitude_confirmed_after_full_crossing`.
+
+Quando início e retorno pertencem à mesma recuperação, ambos têm limites
+observados e não atravessam dados inválidos/gaps relevantes:
+
+```text
+TimeToFullThrottleMinSeconds = max(0, EventEndEarliest - EventStartLatest)
+TimeToFullThrottleMaxSeconds = EventEndLatest - EventStartEarliest
+```
+
+São limites derivados das observações, não duração exata nem intervalo de
+confiança estatístico. Sem início ou retorno delimitado, ambos ficam nulos.
+Um início desconhecido permanece nulo mesmo quando o retorno é observado.
+Um menor TimeToFullThrottle não implica necessariamente uma saída de curva melhor.
+
+### Overlap, coasting e relação com os eventos de freio
+
+`brake_throttle_overlap` agrupa amostras consecutivas com Brake True e throttle
+válido > 0, inclusive 1–2%. `OverlapSampleCount`, mínimo, máximo, mediana, média
+e maior gap descrevem somente essas observações; a média não é ponderada pelo
+tempo. Contagens e maiores sequências consecutivas acima do limite operacional
+e do full throttle permitem distinguir um valor alto isolado dentro de uma
+sequência predominantemente baixa. O máximo não representa automaticamente
+seu comportamento predominante. Residual, ruído e características do sinal são
+explicações possíveis; a observação não prova intenção de usar ambos os pedais.
+
+`coasting` agrupa candidatos observados com Brake False e throttle ≤ 2%.
+Brake True nunca é coasting. Para ambos os tipos, início/fim são os pares
+consecutivos que entram/saem da condição; limites ausentes ficam nulos.
+Um único ponto é preservado com `single_sample`. Os tipos mantêm identidades
+independentes: uma redução pode coincidir com coasting ou overlap. Não se impõe
+um evento por curva, por frenagem ou por trecho de uma chicane.
+
+O vínculo opcional `RelatedBrakeEventNumber` exige identidade da volta,
+relógio validado comum e um único intervalo de freio que contenha temporalmente
+as observações de overlap. Vários overlaps podem apontar para a mesma frenagem.
+Numeração coincidente não cria vínculo. Interseção parcial, ambiguidade,
+ausência de correspondência e braking desatualizado ficam registrados em
+`BrakingAssociationStatus`; o acelerador ainda pode ser processado. Hashes e
+versões da proveniência de freio são conferidos antes de usar suas referências.
+
+### Schema e arquivos persistidos
+
+Cada sessão mantém estes arquivos, sem divisão por piloto ou tipo de evento:
+
+```text
+data/processed/events/season=YYYY/round=RR/Q/
+    braking_events.parquet       # Etapa 4.1, preservado
+    processing.json              # proveniência de freio, preservada
+    throttle_events.parquet      # Etapa 4.2, schema e algoritmo 1
+    throttle_processing.json     # proveniência e auditoria próprias
+```
+
+O schema Arrow explícito tem **58 colunas**, inclusive em saídas vazias:
+
+| Grupo | Campos |
+| --- | --- |
+| Identidade | `Season`, `Round`, `Session`, `Driver`, `DriverNumber`, `LapNumber`, `QualifyingSegment`, `EventNumber`, `EventType` |
+| Qualidade | `TimeReference`, `EventStatus`, `EventLimitations` |
+| Rastreabilidade car | `FirstObservedCarRawRowIndex`, `LastObservedCarRawRowIndex`, `DetectionConfirmedCarRawRowIndex`, `CarSampleCount` |
+| Valores do pedal | `ThrottleStartPercent`, `ThrottleEndPercent`, `ThrottleMinPercent`, `ThrottleMaxPercent`, `ThrottleChangePercentPoints` |
+| Recuperação | `RecoveryOutcome`, `RecoveryExtent`, `FullThrottleStatus`, `FullThrottleSampleCount`, `TimeToFullThrottleMinSeconds`, `TimeToFullThrottleMaxSeconds` |
+| Limites temporais | `EventStart`/`EventEnd` + `Earliest`/`Latest` + `SessionTimeSeconds`/`LapTimeSeconds` (8 campos) |
+| Duração e gaps | `EventDurationMinSeconds`, `EventDurationMaxSeconds`, `EventStartCarSampleGapMs`, `EventEndCarSampleGapMs`, `MaxCarSampleGapMs` |
+| Overlap | `OverlapSampleCount`, `OverlapThrottleMinPercent`, `OverlapThrottleMaxPercent`, `OverlapThrottleMedianPercent`, `OverlapThrottleMeanPercent`, `OverlapMaxCarSampleGapMs` |
+| Faixas do overlap | `OverlapOperationalSampleCount`, `OverlapOperationalMaxConsecutiveSamples`, `OverlapFullThrottleSampleCount`, `OverlapFullThrottleMaxConsecutiveSamples` |
+| Vínculo com freio | `RelatedBrakeEventNumber`, `BrakingAssociationStatus` |
+| Posições | `EventStartPositions`, `EventEndPositions`, respectivos `PositionWindowStatus` e `PositionWindowMaxGapMs` (6 campos) |
+
+Índices são zero-based no Parquet raw, antes de separar car/pos. A numeração é
+própria dos eventos de throttle em cada volta e não identifica curvas.
+Nos movimentos com início delimitado, `ThrottleStartPercent` é o valor anterior
+à mudança; mínimo/máximo e contagem usam o corpo entre First/LastObserved,
+sem essa âncora. Com início parcial desconhecido, a primeira amostra disponível
+entra no corpo. `ThrottleChangePercentPoints` é assinado: mínimo − início
+na redução, máximo − início na recuperação; fica nulo nos tipos condicionais.
+Os gaps internos excluem as transições e ficam nulos quando só existe uma
+amostra no corpo. Campos não aplicáveis ao tipo de evento ficam nulos.
+
+`EventStatus=complete` exige ambos os limites; qualidade espacial e observação
+isolada são registradas separadamente. As janelas usam o mesmo `list<struct>`
+da Etapa 4.1: `Role`, `RawRowIndex`, `SessionTimeSeconds`, `LapTimeSeconds`,
+`X`, `Y`, `Z`, `DeltaFromPreviousMs`, `Status`. Preservam a última posição
+estritamente before, todas inside e a primeira estritamente after, inclusive
+coincidências nos limites como inside. Não há JSON codificado na célula,
+posição representativa, Distance integrado ou timestamp artificial.
+Lista nula distingue transição/relógio indeterminável de lista vazia por falta
+de pos. Os mesmos status de cobertura/gaps da Etapa 4.1 permanecem disponíveis.
+
+O JSON registra parâmetros, versões, hashes da seleção/raw e dos dois arquivos
+de freio, qualidade por volta, totais por piloto/sessão e cobertura das janelas.
+Percentuais de overlap usam como denominador todas as amostras válidas com
+Brake True e throttle > 0. Não existe score arbitrário de qualidade.
+Skip exige fingerprint compatível e hash do Parquet íntegro; mudanças nas
+entradas, parâmetros ou versões invalidam a saída. `--force` regrava apenas
+os dois arquivos de throttle, cada um por substituição atômica, Parquet primeiro.
+
+### Conferência manual persistida: Monza 2026, round 13, Q
+
+Em 2026-11-09 foram processadas **96 push laps de 22 pilotos**, gerando **2.356
+eventos**, 2.294 completos e 62 incompletos. Os dados persistidos têm schema 1
+de throttle; o schema 2 dos 675 braking events permanece intacto.
+
+| Piloto | Reduções | Recuperações | Overlaps | Coasting |
+| --- | ---: | ---: | ---: | ---: |
+| ALB | 7 | 7 | 2 | 4 |
+| ALO | 18 | 17 | 6 | 13 |
+| ANT | 32 | 33 | 12 | 9 |
+| BEA | 45 | 45 | 36 | 21 |
+| BOR | 36 | 36 | 23 | 13 |
+| BOT | 22 | 22 | 12 | 19 |
+| COL | 41 | 43 | 23 | 12 |
+| GAS | 48 | 54 | 21 | 26 |
+| HAM | 41 | 42 | 37 | 7 |
+| HUL | 34 | 35 | 24 | 17 |
+| LAW | 42 | 43 | 12 | 36 |
+| LEC | 49 | 53 | 42 | 4 |
+| LIN | 44 | 44 | 20 | 15 |
+| NOR | 46 | 46 | 7 | 40 |
+| OCO | 39 | 40 | 33 | 19 |
+| PER | 25 | 25 | 20 | 13 |
+| PIA | 40 | 41 | 10 | 34 |
+| RUS | 44 | 44 | 21 | 25 |
+| SAI | 36 | 39 | 20 | 22 |
+| STR | 17 | 18 | 17 | 10 |
+| TSU | 15 | 15 | 7 | 6 |
+| VER | 42 | 42 | 14 | 25 |
+| **Total** | **763** | **784** | **419** | **390** |
+
+As contagens são descritivas da seleção, com números de voltas diferentes por
+piloto. Não são uma classificação de estilos ou desempenho. Das recuperações,
+614 têm retorno observado a full, 163 foram interrompidas e 7 perderam o fim
+por dados indisponíveis. Há 30 recuperações com algum limite desconhecido.
+TimeToFullThrottle está disponível em **591**: 14 retornos têm início parcial
+desconhecido e outros 9 não têm reaplicação relevante delimitada. Há 577 retornos
+com múltiplas observações full e 37 isolados. Quatro movimentos confirmam a
+amplitude após o primeiro cruzamento, com flag e índice explícitos.
+
+Na sessão, 736 amostras têm overlap positivo; 308 excedem 10%. As faixas
+(0,2], (2,10], (10,95) e [95,100] contêm, respectivamente,
+151/277/212/96 amostras, ou 20,52%/37,64%/28,80%/13,04%. Todos os 419 episódios
+foram associados a uma frenagem por identidade e intervalo temporal.
+
+**LEC, volta 17:** 8 reduções, 8 recuperações, 7 overlaps e nenhum candidato
+a coasting. Entre 8,735 e 11,495 s há 12 observações de overlap: dez de 1% e duas
+de 2%, média 1,167%, mediana 1%, nenhuma > 10%. Entre 28,575 e 30,496 s, os
+valores são `[23, 8, 8, 7, 7, 7, 6, 6, 7]`. Outro episódio contém
+`[100, 11, 14, 16]` em 42,855/43,136/43,336/43,496 s: mediana 15%, média 35,25%,
+apenas uma observação full durante o overlap. O 100% sucede uma observação
+também alta sem freio; isso não basta para classificá-lo como ruído ou técnica
+deliberada. Os trechos de 56,336–57,456 s e 71,855–72,535 s preservam
+`[68, 10, 10, 11, 12, 14]` e `[8, 9, 11, 18]`.
+
+**HAM, volta 14:** também 8 reduções, 8 recuperações, 7 overlaps e nenhum
+candidato a coasting. Em 8,693 s há uma observação isolada de 99% com freio;
+em 28,094/28,294 s, `[99, 92]`; em 56,093–57,253 s,
+`[99, 2, 2, 1, 3, 5]`. Outras sequências preservam `[4, 5]`, `[23, 17, 18]`,
+`[26, 3, 4]` e `[32, 2, 3, 6, 8]`. Essas voltas têm, respectivamente,
+37 amostras positivas de overlap para LEC e 22 para HAM, mas apenas 13 e 9
+acima de 10%. As contagens descrevem essas observações; frequência variável
+impede tratá-las diretamente como tempos de uso simultâneo dos pedais.
+
+Exemplos de reaplicação, com tempos relativos à volta:
+
+| Piloto/volta/evento | Início possível (s) | Retorno a full (s) | TimeToFull mín.–máx. (s) | Gaps início/fim/máx. interno |
+| --- | --- | --- | --- | --- |
+| LEC / 17 / 5 | [12,575; 12,895] | [15,095; 15,375] | [2,200; 2,800] | 320 / 280 / 480 ms |
+| HAM / 14 / 6 | [12,373; 12,693] | [14,814; 15,094] | [2,121; 2,721] | 320 / 280 / 440 ms |
+
+Ambos são completos, com `FullThrottleStatus=confirmed_samples`. Em HAM,
+a subida inicial 4→5% integra retrospectivamente a retomada confirmada
+posteriormente. A recuperação parcial 16→80% é interrompida; a redução
+seguinte 80→61%, em 38,813–39,533 s, ocorre com Brake False e é preservada,
+seguida de outra retomada 61→99%. Em LEC, a redução 73→55% também ocorre sem
+freio. Isso permite estudar modulações de uma futura região de chicane sem
+atribuir agora T1/T2 ou forçar uma única retomada.
+
+A qualidade registra 29.783 amostras car e 30.688 pos. Existem **293 leituras
+de 104%**, fora da faixa adotada, e nenhuma ausência/tipo inválido de throttle.
+Elas permanecem no raw, interrompem os episódios e não viram 100%. Há 65 gaps
+car > 1 s; SessionTime foi validado em todas as voltas. HAM14/LEC17 têm mediana
+car de 240 ms e máximo de 960 ms. Há 685 eventos com apenas uma amostra no
+corpo; isso inclui diferentes tipos e não prova duração nula do fenômeno.
+
+Das 4.712 janelas possíveis, 4.650 são observáveis: 4.636 `covered` e 14
+`covered;data_gap`; 62 são nulas por transição desconhecida e nenhuma é vazia.
+Há 4.053 janelas com inside e 14.572 referências a posições reais. Mediana dos
+máximos de gap: 321 ms; maior gap: 1.319 ms. São 73 eventos com alguma limitação
+de janela, incluindo os inícios/fins não observados. Cobertura por vizinhas
+não elimina a incerteza espacial. As 96 voltas têm algum aviso e o status
+agregado é `partial`, com código CLI 1 e arquivos efetivamente gravados.
+
+A conferência direta validou corpos dos episódios, transições, fórmula dos
+591 TimeToFullThrottle, janelas e suas 14.572 referências no raw, sem
+discrepâncias. Todas as condições positivas de overlap/coasting e os 614
+cruzamentos full observáveis foram preservados. O roundtrip Pandas → Arrow
+preservou schema e valores aninhados. Os 675 braking events foram recalculados
+somente em memória para conferir o matcher compartilhado, sem diferenças.
+Hashes e mtimes dos **103 arquivos protegidos** (raw, manifesto, seleção e
+as duas saídas de freio) permaneceram iguais.
+
+Repetição e `--all` confirmaram skip; `--force` reproduziu os mesmos bytes do
+Parquet. Alterar `--minimum-reapplication` para 12 pp invalidou a saída e
+gerou 2.346 eventos; restaurar 10 pp recuperou os 2.356 eventos originais.
+As execuções foram locais, com bloqueio de rede, importação de FastF1 e acesso
+ao cache. Ruff passou nos arquivos alterados. Não foram criados testes
+automatizados ou scripts de smoke test. Brake desconhecido, ausência de
+throttle, fallback de relógio e vínculo com braking desatualizado não ocorreram
+nesta sessão; seu tratamento foi revisado em código, sem validação empírica aqui.
+
+Os eventos de freio e acelerador têm identidade, limites temporais e janelas
+originais preparados para a associação geométrica da Etapa 5. Isso não garante
+cobertura de todo evento. Regiões de curvas, ápice, distâncias, features,
+clustering, predição e dashboard continuam fora desta implementação.
+
 ## Uso por Python
 
 ```python
@@ -1129,5 +1448,8 @@ arquivo ao usar a biblioteca diretamente, chame
 
 O processamento de eventos também pode ser chamado por
 `f1_analysis.processing.telemetry.pipeline.process_telemetry_events(2026, 13)`.
+Para acelerador, use
+`f1_analysis.processing.telemetry.throttle_pipeline.process_throttle_events(2026, 13)`.
+Os parâmetros são configurados por `ThrottleParameters`, em `throttle_events.py`.
 A direção metodológica atual preserva as amostras e trabalha por eventos;
 reamostragem espacial de 5 metros não faz parte da proposta implementada.

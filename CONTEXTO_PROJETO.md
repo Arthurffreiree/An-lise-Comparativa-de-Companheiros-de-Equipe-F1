@@ -23,13 +23,16 @@ processadas, 96 push laps de 22 pilotos e 96 Parquets de telemetria.
 Não foi feita coleta durante a Etapa 4; foram consumidos esses arquivos locais.
 Os eventos da Etapa 4 foram atualizados pela Etapa 4.1 em 2026-11-09, mantendo
 as mesmas detecções no schema versão 2, com 32 colunas e listas de posições.
+Em 2026-11-09, a Etapa 4.2 acrescentou 2.356 eventos de acelerador/condições
+dos pedais, com schema próprio de 58 colunas, sem regravar os resultados de freio.
 As validações anteriores à limpeza, inclusive Monza 2024, continuam históricas;
 seus arquivos não foram restaurados nesta tarefa.
 
 ## Objetivo e preferências
 
-O objetivo científico principal do TCC é **caracterizar o estilo de pilotagem
-em diferentes tipos de curva**. Previsão de desempenho entre companheiros será
+O objetivo científico principal do TCC é **identificar, caracterizar e comparar
+estilos de pilotagem na Fórmula 1**, principalmente em diferentes tipos de curva.
+Previsão de desempenho entre companheiros será
 uma aplicação secundária, com avaliação de incerteza. A direção metodológica
 atual é orientada a eventos nas amostras originais, sem normalização e
 reamostragem global a cada 5 metros.
@@ -68,6 +71,10 @@ imports e formatação.
 11. Em 2026-11-09, a Etapa 4.1 substituiu a saída de 73 colunas por 32, com
     janelas before/inside/after em listas nativas Parquet. Detector, critérios
     científicos, status dos episódios e validação dos relógios foram preservados.
+12. Em 2026-11-09, a Etapa 4.2 acrescentou reduções, recuperações, overlaps e
+    candidatos a coasting. As reaplicações preservam modulações/interrupções
+    e intervalos de TimeToFullThrottle, independentemente de frenagem. O matcher
+    de posições passou a aceitar nomes de transições, mantendo o padrão de freio.
 
 ## Estado implementado
 
@@ -83,6 +90,10 @@ imports e formatação.
 - `processing/telemetry/` contém `temporal_validation.py`, `braking_events.py`,
   `position_matching.py`, `pipeline.py` e `cli.py`. A entrada é
   `scripts/process_telemetry_events.py`.
+- `processing/telemetry/throttle_events.py`, `throttle_pipeline.py` e
+  `throttle_cli.py` implementam a Etapa 4.2; entrada
+  `scripts/process_throttle_events.py`. Compartilham seleção, validação temporal,
+  matcher, escrita atômica e logging, sem novas dependências.
 - `utils/push_selection.py` compartilha descoberta de rounds processed,
   normalização de identidade e validação/leitura da seleção com o coletor
   seletivo. A lógica anterior foi movida sem alterar critérios científicos;
@@ -98,14 +109,159 @@ imports e formatação.
 | `data/cache/fastf1` | Cache interno oficial, separado do dataset do TCC |
 | `data/raw` | Dados preservados da coleta e manifesto |
 | `data/processed/laps` | Voltas de Q com decisões metodológicas |
-| `data/processed/events` | Episódios de frenagem e auditoria temporal por sessão |
+| `data/processed/events` | Eventos de freio/acelerador, com auditorias próprias por sessão |
 | `data/features` | Reservada para etapas futuras |
 | `logs` | Logs; processamento também usa `collection.log` |
 
 Dados, cache, logs e ambiente virtual estão ignorados pelo Git. Esses dados
 não acompanham automaticamente uma cópia apenas dos arquivos versionados.
 
-## Estado atual: Etapa 4.1, schema e algoritmo versão 2
+## Estado atual: Etapa 4.2, acelerador com schema e algoritmo versão 1
+
+Implementação concluída em 2026-11-09 sobre os dados locais de Monza 2026,
+round 13, Q. As novas saídas efetivamente persistidas são
+`data/processed/events/season=2026/round=13/Q/throttle_events.parquet` e
+`throttle_processing.json`. O README contém a definição completa dos eventos,
+dicionário das 58 colunas, comandos, tabela dos 22 pilotos e exemplos reais.
+Não foi feita coleta. Raw/manifesto, qualifying processed, braking Parquet
+e seu `processing.json` permaneceram intactos.
+
+### Decisões metodológicas da Etapa 4.2
+
+- Configuração uniforme: próximo de zero ≤ 2%; full ≥ 95%; amplitudes mínimas
+  de redução/reaplicação 10 pp; overlap operacional > 10%; gap máximo 1 s.
+  São defaults operacionais, sujeitos a análise de sensibilidade, não verdades
+  definitivas sobre técnicas de pilotagem. Nenhum threshold por piloto.
+- Throttle válido é numérico, finito e entre 0 e 100. Dados inválidos/gaps
+  interrompem episódios. Não há clipping, preenchimento, smoothing, resampling,
+  timestamps artificiais ou Distance integrado. Brake desconhecido impede
+  overlap/coasting naquele ponto, mas não movimentos válidos de acelerador.
+- Reduções/reaplicações usam reversões cumulativas dos extremos observados;
+  empates usam o último extremo. Pequenas oscilações e patamares integram o
+  movimento. Uma reversão relevante preserva a redução intermediária e uma
+  nova reaplicação, mesmo sem freio. Não se impõe um episódio por curva/chicane.
+- A análise é retrospectiva: início é o par extremo/primeira mudança e
+  `DetectionConfirmedCarRawRowIndex` é a amostra posterior que comprova a
+  amplitude. O início não representa uma decisão disponível em tempo real.
+  Extremo na primeira amostra de um bloco já em throttle parcial implica início
+  desconhecido; somente sair de 0 numa subida ou 100 numa descida permite
+  delimitá-lo nessa borda. A primeira amostra parcial permanece no corpo.
+- `RecoveryExtent=partial/full_throttle` é separado do outcome
+  `interrupted/full_throttle/incomplete`. Outcome incomplete indica fim
+  desconhecido; EventStatus incomplete inclui também início desconhecido.
+  Recuperação full termina no primeiro cruzamento do threshold; EventEnd
+  guarda seus dois limites, sem campos redundantes.
+- Cruzamentos sem reaplicação relevante delimitada são preservados com início
+  nulo e `reapplication_not_delimited`. `FullThrottleStatus` distingue
+  confirmed_samples (2+ observações), isolated (uma, seguida de valor inferior),
+  unconfirmed_boundary (uma, sem dados posteriores suficientes) e not_reached.
+  Contagem full pode avançar além da primeira amostra full que encerra o corpo;
+  confirmação por amostras não demonstra continuidade física.
+- TimeToFullThrottle usa max(0, EndEarliest − StartLatest) e
+  EndLatest − StartEarliest, apenas na mesma retomada, com ambos os limites
+  conhecidos e sem atravessar interrupções dos dados. São limites derivados,
+  não uma duração exata ou intervalo de confiança. Menor valor não prova melhor
+  saída de curva. Amplitude confirmada depois do cruzamento recebe flag própria.
+- Overlap é Brake True e throttle válido > 0, inclusive residual de 1–2%.
+  Estatísticas usam amostras, sem ponderação temporal. Contagens e maiores
+  sequências acima de 10%/95% distinguem altos isolados dentro de sequências
+  predominantemente baixas. Overlap não comprova intenção do piloto.
+- Coasting é candidato observado com Brake False e throttle ≤ 2%; não prova
+  técnica deliberada nem continuidade entre amostras. Pode coincidir com uma
+  redução/reaplicação; os quatro tipos têm identidades independentes.
+- Associação opcional ao freio usa identidade completa e relógio comum,
+  exigindo um único intervalo observado de frenagem que contenha o overlap.
+  EventNumber coincidente não é vínculo. Proveniência de braking é conferida;
+  ausência/desatualização ou ambiguidade são registradas, sem associação forçada.
+- `EventStartPositions`/`EventEndPositions` reutilizam as listas nativas
+  before/inside/after e os status da 4.1, com todos os pontos originais dentro
+  da janela, sem nearest. Schema explícito também cobre saída vazia. A única
+  adaptação no código existente foi parametrizar nomes de transições em
+  `position_matching.py`; o padrão continua BrakeStart/BrakeEnd.
+- JSON próprio registra seleção/raw, hashes dos dois arquivos de freio,
+  parâmetros, versões, qualidade por volta/piloto/sessão e janelas. Fingerprint
+  e hash do Parquet controlam skip. Force substitui atomicamente cada saída
+  de throttle; não regrava as saídas de freio. Nenhum score arbitrário de qualidade.
+
+### Resultados persistidos e conferência manual da Etapa 4.2
+
+96 push laps, 22 pilotos, **2.356 eventos**: 763 reduções, 784 recuperações,
+419 overlaps e 390 candidatos a coasting. São 2.294 completos e 62 incompletos
+(17 reduções, 30 recuperações, 13 overlaps, 2 coasting). Há 685 eventos de uma
+só amostra no corpo: 90 reduções, 52 recuperações, 285 overlaps e 258 coasting.
+
+Recuperações: 614 retornos observados a full, 163 interrompidas e 7 com fim
+desconhecido. Dos 614 retornos, 577 têm múltiplas observações full e 37 são
+isolados. **591 têm TimeToFullThrottle calculável**. Os demais 23 preservam o
+retorno com início desconhecido: 14 ancorados em throttle parcial após
+interrupção dos dados e 9 sem reaplicação relevante delimitada. Ao todo, 18
+movimentos recebem `initial_partial_throttle`, incluindo quatro reduções.
+Quatro casos têm `amplitude_confirmed_after_full_crossing`: GAS, volta 11,
+evento 21; LEC, volta 11, evento 16; OCO, volta 2, evento 22; OCO, volta 5,
+evento 25.
+
+Qualidade car: 29.783 amostras, 29.490 throttles válidos, **293 valores de 104%**,
+nenhum throttle ausente/tipo inválido, 65 gaps > 1 s. São 30.688 amostras pos.
+Todos os relógios usam SessionTime validado. HAM 14/LEC 17 têm gap car mediano
+240 ms e máximo 960 ms; os dados originais conservam intervalos variáveis.
+
+Overlap: 736 amostras positivas, 308 > 10%. Faixas (0,2], (2,10], (10,95) e
+[95,100]: 151/277/212/96, percentuais 20,52/37,64/28,80/13,04 sobre 736.
+Todos os 419 overlaps têm associação única ao freio. Contagens por piloto
+no README/JSON são descritivas; não normalizam quantidades diferentes de voltas.
+
+LEC 17 e HAM 14 têm, cada um, 8 reduções, 8 recuperações, 7 overlaps e nenhum
+candidato a coasting. LEC possui 37 amostras positivas, 13 > 10%; HAM possui
+22 e 9, respectivamente. LEC, 8,735–11,495 s: dez amostras de 1% e duas
+de 2%. LEC, 42,855–43,496 s: [100, 11, 14, 16], mediana 15%, média 35,25%;
+apenas um ponto full durante overlap não caracteriza comportamento predominante.
+O ponto anterior também tem acelerador alto, com Brake False: não foi rotulado
+como ruído. HAM, 8,693 s: 99% isolado com freio; HAM, 28,094/28,294 s:
+[99, 92]; HAM, 56,093–57,253 s: [99, 2, 2, 1, 3, 5]. Outros resíduos/valores parciais
+foram conferidos no raw e constam no README.
+
+TimeToFull, em segundos de volta: LEC 17/evento 5, início [12,575; 12,895],
+retorno [15,095; 15,375], duração [2,200; 2,800]; gaps início/fim/interno
+320/280/480 ms. HAM 14/evento 6, início [12,373; 12,693], retorno
+[14,814; 15,094], duração [2,121; 2,721]; gaps 320/280/440 ms. Ambos completos,
+com confirmed_samples. A redução HAM 14/evento 13 de 80→61% e a recuperação
+seguinte 61→99% foram preservadas sem freio; LEC 17 também preserva 73→55%.
+Não foram atribuídas curvas T1/T2 a esses movimentos.
+
+Coasting real: GAS 2/evento 5, três observações de 0% com Brake False,
+início [12,176; 12,535] s, fim [13,095; 13,295] s e duração [0,560; 1,119] s;
+maior gap interno 280 ms. Isso é candidato observado, não comprovação de técnica.
+
+Posições: 4.650 transições observáveis, 4.636 covered e 14 covered;data_gap;
+62 listas nulas unobserved_transition, nenhuma vazia. 4.053 janelas com inside,
+**14.572 referências pos**; mediana dos máximos de gap 321 ms, máximo 1.319 ms.
+73 eventos têm alguma limitação de janela, incluindo transições desconhecidas.
+O status da sessão e das 96 voltas é partial por qualidade/resolução; retorno
+CLI 1, arquivos gravados. Nenhuma volta rejeitada.
+
+Conferência final direta com raw: zero divergências nos corpos, limites,
+591 cálculos de TimeToFull e nas 4.650 janelas/14.572 referências, incluindo
+coords, clocks, roles, gaps e seleção estrita das vizinhas. Cobertura de todas
+as condições overlap/coasting e dos 614 cruzamentos full observáveis foi
+verificada. Roundtrip Pandas→Arrow preservou valores e listas nativas.
+Os 675 eventos de freio foram recalculados **somente em memória** para validar
+a compatibilidade do matcher, sem diferenças; seus arquivos não foram regravados.
+Os **103 arquivos protegidos**, incluindo raw/manifesto, qualifying e o par
+de saídas de freio, conservaram hashes e mtimes.
+
+Skip normal e --all preservaram saídas; force reproduziu o mesmo Parquet.
+Alterar minimum_reapplication para 12 pp regenerou 2.346 eventos; restaurar 10 pp
+recuperou 2.356 e o mesmo hash. Configuração final é 2/95/10/10/10/1.
+Execuções bloquearam rede, importação de FastF1 e acesso a cache. Ruff passou;
+nenhuma suíte automatizada ou smoke script foi criada. Casos de Brake
+desconhecido, ausência de throttle, relógio fallback e braking desatualizado
+foram apenas revisados em código: não ocorreram nesta sessão real.
+
+Etapa 5 permanece pendente: associar eventos à geometria/regiões do circuito,
+considerando limites desconhecidos e qualidade das janelas. Nenhuma curva,
+ápice, distância de frenagem, feature, clustering, modelo ou dashboard novo.
+
+## Estado preservado: Etapa 4.1, schema e algoritmo versão 2
 
 Refatoração da representação dos eventos em 2026-11-09. Continua um único
 `data/processed/events/season=2026/round=13/Q/braking_events.parquet`, com uma
@@ -656,6 +812,9 @@ python scripts/collect_push_telemetry.py --season 2024 --all
 python scripts/process_telemetry_events.py --season 2026 --round 13
 python scripts/process_telemetry_events.py --season 2026 --round 13 --force
 python scripts/process_telemetry_events.py --season 2026 --all
+python scripts/process_throttle_events.py --season 2026 --round 13
+python scripts/process_throttle_events.py --season 2026 --round 13 --force
+python scripts/process_throttle_events.py --season 2026 --all
 python -m ruff check src scripts
 python -m ruff format --check src scripts
 ```
@@ -666,7 +825,8 @@ Para retomar em outra conversa: "Leia AGENTS.md, CONTEXTO_PROJETO.md e README.md
 para recuperar o contexto. Depois, trabalhe na seguinte tarefa: ...".
 
 Os dados históricos de Monza 2024 foram removidos na limpeza de 2026-10-14.
-Monza 2026 dispõe agora dos eventos e posições observadas da Etapa 4.
+Monza 2026 dispõe dos eventos de freio da Etapa 4.1 e dos eventos de acelerador
+da Etapa 4.2, com posições originais observadas e auditorias próprias.
 Segmentação de curvas, comparação de pilotos, features e ML permanecem
 pendentes. Reamostragem global a cada 5 metros foi explicitamente excluída
 da proposta atual. A lista não autoriza iniciar novas etapas sem solicitação.
