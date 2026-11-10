@@ -7,6 +7,7 @@ from pathlib import Path
 import fastf1
 from fastf1.core import Session
 
+from f1_analysis.collection.authentication import configure_authentication
 from f1_analysis.collection.qualifying_segments import (
     extract_qualifying_segments,
     has_qualifying_segments,
@@ -21,7 +22,8 @@ logger = logging.getLogger(__name__)
 def configure_cache(settings: Settings) -> None:
     """Ative o cache oficial, separado do dataset persistente."""
     settings.ensure_directories()
-    fastf1.Cache.enable_cache(str(settings.fastf1_cache_dir))
+    configure_authentication(settings)
+    fastf1.Cache.configure(cache_dir=str(settings.fastf1_cache_dir))
 
 
 def load_session(

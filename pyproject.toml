@@ -9,13 +9,14 @@ description = "Infraestrutura de coleta e armazenamento de dados FastF1 para TCC
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "fastf1>=3.8.3,<3.9",
+    "fastf1>=3.9.2,<3.10",
     "pandas>=2.2,<3",
     "pyarrow>=18,<24",
 ]
 
 [project.optional-dependencies]
 dev = ["ruff>=0.12,<1"]
+notebooks = ["matplotlib>=3.9,<4", "ipykernel>=6,<8"]
 
 [project.scripts]
 f1-collect = "f1_analysis.cli:main"

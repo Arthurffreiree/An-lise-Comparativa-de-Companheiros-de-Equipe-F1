@@ -26,8 +26,9 @@ continuam intactos. Os resultados atuais e suas limitações estão descritos ab
 
 ## Instalação
 
-Use **Python 3.12**. A versão validada do FastF1 é 3.8.3, compatível com Python
-3.12 ([pacote oficial](https://pypi.org/project/fastf1/3.8.3/)).
+Use **Python 3.12**. O projeto utiliza FastF1 `>=3.9.2,<3.10`, com suporte à
+autenticação exigida pela fonte de telemetria. A versão instalada é 3.9.2;
+as coletas históricas documentadas com 3.8.3 preservam sua proveniência.
 
 Na raiz do projeto, no Windows:
 
@@ -56,13 +57,42 @@ Dependências diretas:
 
 | Pacote | Finalidade |
 | --- | --- |
-| FastF1 `>=3.8.3,<3.9` | Sessões, calendário, voltas, telemetria, circuito e cache oficial |
+| FastF1 `>=3.9.2,<3.10` | Sessões, calendário, voltas, telemetria, circuito, cache e autenticação |
 | pandas `>=2.2,<3` | DataFrames e tipos temporais |
 | pyarrow `>=18,<24` | Leitura e escrita de Parquet |
 | Ruff, extra `dev` | Verificação de imports, estilo e formatação |
+| Matplotlib e ipykernel, extra `notebooks` | Gráficos e execução dos notebooks de inspeção |
 
 As faixas estão no `pyproject.toml`; não há arquivo de lock de dependências
 transitivas. Os metadados de cada sessão registram a versão do FastF1 usada na coleta.
+
+## Autenticação F1 TV
+
+As coletas carregam `F1_USERNAME` e `F1_PASSWORD` do ambiente ou de `.env.local`
+na raiz do projeto. Para configurar outro ambiente, copie `.env.example` para
+`.env.local` e preencha os valores somente no arquivo local. Variáveis já
+definidas no processo têm precedência. `.env.local` é ignorado pelo Git;
+o exemplo versionado contém apenas placeholders.
+
+O arquivo aceita `KEY=value` ou valores entre aspas simples/duplas, sem expansão
+de variáveis ou escapes. Comentários ocupam linhas próprias; `#` e `=` dentro
+do valor são preservados. Somente as duas variáveis oficiais são carregadas.
+
+```powershell
+.venv\Scripts\python.exe scripts/authenticate_f1.py
+```
+
+A função `authenticate()` em `collection/authentication.py` verifica ou obtém um
+token válido; o comando confirma com `Sign-in successful.`. `--force` solicita
+renovação e `--project-root` permite outra raiz. O FastF1 mantém o token na pasta
+do usuário e o reutiliza enquanto válido. Durante a coleta, o próprio FastF1
+autentica/renova quando precisa acessar a fonte: importar o módulo ou consultar
+dados disponíveis no cache não força login. As credenciais não são argumentos
+de linha de comando, nem são copiadas para dados, manifesto ou notebooks.
+
+O comando nativo `python -m fastf1 auth f1tv --status` consulta o token armazenado;
+o carregamento de `.env.local` pertence aos scripts deste projeto. Processamento
+e notebooks consomem os arquivos locais e não precisam autenticar.
 
 ## Execução
 
@@ -116,9 +146,13 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   ├── processed/events/           # freio e acelerador, com metadados próprios
 │   └── features/                   # reservado para etapas futuras
 ├── logs/                           # criado automaticamente, ignorado pelo Git
+├── notebooks/
+│   ├── lec_volta17_velocidade_curvas.ipynb
+│   └── norris_brasil_2026_velocidade_curvas.ipynb
 ├── src/f1_analysis/
 │   ├── cli.py
 │   ├── collection/
+│   │   ├── authentication.py
 │   │   ├── session_collector.py
 │   │   ├── qualifying_segments.py
 │   │   ├── lap_collector.py
@@ -147,6 +181,7 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │       ├── storage.py
 │       └── logging.py
 ├── scripts/
+│   ├── authenticate_f1.py
 │   ├── collect_data.py
 │   ├── process_qualifying.py
 │   ├── collect_push_telemetry.py
@@ -178,7 +213,7 @@ pacote esteja instalado fora do checkout. Importar a configuração não cria pa
 ## Cache e dataset persistente
 
 **`data/cache/fastf1/`** é o cache oficial, habilitado por
-`fastf1.Cache.enable_cache(...)` antes de acessar sessões ou calendário. Contém
+`fastf1.Cache.configure(cache_dir=...)` antes de acessar sessões ou calendário. Contém
 respostas e objetos processados internamente pelo FastF1 para reutilização.
 
 **`data/raw/`** é o dataset persistente e auditável do TCC. Os dados são os
@@ -1418,6 +1453,105 @@ Os eventos de freio e acelerador têm identidade, limites temporais e janelas
 originais preparados para a associação geométrica da Etapa 5. Isso não garante
 cobertura de todo evento. Regiões de curvas, ápice, distâncias, features,
 clustering, predição e dashboard continuam fora desta implementação.
+
+## Notebook de inspeção: Leclerc, volta 17
+
+O [notebook de velocidade e curvas](notebooks/lec_volta17_velocidade_curvas.ipynb)
+mostra a volta 17 do Leclerc em Monza 2026, round 13, Q/Q3, com a trajetória
+colorida pela velocidade e os 11 marcadores T1–T11 do `circuit.parquet`.
+Foi executado e contém o gráfico e as tabelas incorporados à saída.
+
+Para executar novamente no VS Code:
+
+1. Instale o suporte opcional na raiz: `python -m pip install -e ".[notebooks]"`.
+2. Abra o notebook e selecione o interpretador `.venv\Scripts\python.exe` como kernel.
+3. Execute todas as células em ordem. Parâmetros e caminhos estão na primeira célula de código.
+
+O notebook lê somente os Parquets locais. Como Speed está em car e X/Y em pos,
+a cor usa a velocidade observada mais próxima no relógio validado, com limite
+de 150 ms. Essa associação existe apenas em memória para visualização:
+não é medição simultânea, não interpola canais e não altera os detectores de
+eventos. Cada segmento recebe a velocidade associada à sua posição inicial;
+sem correspondência, fica cinza. Gaps pos > 1 s não são ligados.
+
+As curvas usam diretamente suas coordenadas X/Y, sem associação à trajetória
+ou dependência de Distance, que está nula nos 11 marcadores atuais. A rotação
+visual de 90° é aplicada igualmente à trajetória e às curvas; pode ser zerada.
+Os marcadores não representam ápices detectados ou limites de regiões de curva.
+
+Na execução manual de 2026-11-10: 307 amostras car, 311 pos, 286 posições com
+velocidade associada (delta mediano 59 ms; máximo 140 ms), 285 segmentos
+coloridos e 25 cinza. Os 105 arquivos existentes em raw/processed mantiveram
+hashes e mtimes. O notebook inclui uma instrução opcional para exportar PNG;
+nenhum novo Parquet foi gravado. Ruff passou no notebook.
+
+O mesmo notebook contém a conferência da **T1 para LEC17 e HAM14**. O recorte
+manual de 9,0–12,5 s escolhe o primeiro vale local; não define uma região de curva.
+A janela do mínimo vai da amostra car anterior à posterior, ambas com velocidade
+maior. Todas as posições dentro dela e as vizinhas externas estão identificadas
+em tabelas e em gráficos temporal/espacial, sem usar o nearest do mapa de cores.
+
+| Caso | Mínimo observado | Janela entre vizinhas | Distância das posições inside à T1 |
+| --- | --- | --- | --- |
+| LEC17 | 83 km/h em 11,935 s | 11,775–12,135 s | 24,38–31,47 m (3 posições) |
+| HAM14 | 80 km/h em 12,013 s | 11,773–12,373 s | 31,47–35,82 m (2 posições) |
+
+O marcador T1 está em X=−569,580505 e Y=8153,724609, nas unidades raw (1/10 m).
+Mesmo incluindo como contexto as posições imediatamente antes/depois das janelas,
+a menor distância amostrada é 20,50 m para LEC e 22,53 m para HAM. A posição mais
+próxima do marcador na volta ocorre antes: LEC em 10,596 s (1,79 m) e HAM em
+10,673 s (0,63 m). Nesses dois exemplos, o primeiro mínimo local observado não
+coincide com o marcador. As distâncias são de pontos observados, não limites de
+todas as posições físicas possíveis entre amostras. A janela pressupõe o vale
+local observado; não estima exatamente o mínimo físico. Marcadores manuais não
+garantem a posição do mínimo de velocidade, e esses casos não permitem generalizar
+para todas as voltas ou curvas. Resultados em memória, preservados como saídas do
+notebook; os 105 arquivos raw/processed continuaram intactos.
+
+## Brasil 2026 / Norris: inspeção visual executada
+
+O [notebook de Norris](notebooks/norris_brasil_2026_velocidade_curvas.ipynb)
+contém o mapa de velocidade, os 15 marcadores e a inspeção da T1 de São Paulo
+2026, round 20, Q. Foi executado em 2026-11-10, com tabelas e duas figuras salvas
+nas saídas das células. Os dados e o notebook anteriores de Monza foram preservados.
+
+Após uma primeira tentativa com HTTP 401, o FastF1 foi atualizado para 3.9.2
+e a autenticação foi configurada. A exigência de F1 TV Access ou superior está na
+[nota oficial da versão 3.9.0](https://github.com/theOehrly/Fast-F1/releases/tag/v3.9.0).
+A coleta autenticada terminou com sucesso: **391 voltas**, metadados de Q1/Q2/Q3,
+circuito com Distance em **15/15 curvas** e **24 Parquets de telemetria de NOR**.
+O processamento gravou as 391 linhas com flags em `data/processed/laps`.
+
+```powershell
+.venv\Scripts\python.exe scripts/authenticate_f1.py
+.venv\Scripts\python.exe scripts/collect_data.py --season 2026 --round 20 --session Q --telemetry --drivers NOR
+.venv\Scripts\python.exe scripts/process_qualifying.py --season 2026 --round 20
+```
+
+**A sessão foi molhada:** as 391 voltas receberam `TrackCondition=WET`; há
+141 com validade básica, mas zero `IsValidForAnalysis` e zero `IsPushLap`, pois
+os critérios atuais exigem pista seca. Exclusivamente para este teste visual,
+o notebook seleciona a menor LapTime de Norris entre `IsBasicValid=True`, com
+desempate por LapNumber: **volta 23, Q3, 1:27.470, INTERMEDIATE**. Sua exclusão
+`wet_track` permanece no processed; os critérios científicos não foram alterados.
+
+O mapa usa 330 amostras car e 334 pos; 305 posições recebem uma velocidade a
+até 150 ms (delta mediano 51 ms). São 303 segmentos coloridos e 29 cinza; um
+segmento com gap pos de 1,06 s não é desenhado. A rotação de 90° é apenas visual
+e afeta igualmente trajetória e marcadores. Distance não participa da análise.
+
+Na T1, o recorte manual 4–8 s isola o mínimo local de **81 km/h em 7,212 s**.
+As velocidades vizinhas são 82 km/h em 7,052 s e 83 km/h em 7,492 s: janela de
+440 ms. Suas duas posições inside estão a **10,79 e 15,32 m** do marcador.
+Mesmo incluindo as vizinhas externas, a menor distância amostrada é 6,79 m.
+A posição mais próxima de T1 ocorre antes, em 6,702 s, a 1,75 m. Nesse exemplo,
+as posições observadas na janela do mínimo não coincidem com o marcador; a
+amostragem não determina todas as posições contínuas ou o mínimo físico exato.
+
+As sete células de código executaram com FastF1/rede externa e escrita nos dados
+bloqueados; figuras inspecionadas e Ruff aprovado. Associações e tabelas existem
+em memória e nas saídas do notebook. Não foram criados Parquets de eventos ou de
+telemetria processada para o Brasil.
 
 ## Uso por Python
 

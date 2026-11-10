@@ -10,3 +10,6 @@ data/raw/
 data/processed/
 data/features/
 logs/
+.env
+.env.*
+!.env.example

@@ -35,7 +35,7 @@ def has_qualifying_segments(metadata: dict) -> bool:
 
 
 def _timing_starts(session: Session, last_time: pd.Timedelta) -> list[pd.Timedelta]:
-    """Único acesso privado ao FastF1, conferido em core.py/_api.py da versão 3.8.3.
+    """Acesso privado ao FastF1, conferido em 3.8.3 e revisado no código de 3.9.2.
 
     O parser usa o contador de BestLapTimes para cortes aproximados de Q2/Q3;
     Q1 começa convencionalmente em zero. Um dia é a sentinela de segmento

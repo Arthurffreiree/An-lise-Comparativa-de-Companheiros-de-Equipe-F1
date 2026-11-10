@@ -1,6 +1,6 @@
 # Contexto e histórico resumido — F1 Analysis
 
-Última atualização: 2026-11-09.
+Última atualização: 2026-11-10.
 
 Este arquivo conserva o contexto de trabalho do TCC para retomadas em outra
 conversa. É um resumo de decisões e resultados, não uma transcrição integral
@@ -41,6 +41,8 @@ O desenvolvimento ocorre por etapas. O usuário prefere estrutura simples,
 explicações em português e, por enquanto, nenhum teste automatizado ou smoke
 test. A validação é manual; Ruff permanece como ferramenta opcional de estilo,
 imports e formatação.
+Em 2026-11-10, o usuário solicitou explicitamente um notebook de testes visuais;
+foi criado como inspeção manual, sem introduzir uma suíte automatizada.
 
 ## Histórico das decisões
 
@@ -75,14 +77,22 @@ imports e formatação.
     candidatos a coasting. As reaplicações preservam modulações/interrupções
     e intervalos de TimeToFullThrottle, independentemente de frenagem. O matcher
     de posições passou a aceitar nomes de transições, mantendo o padrão de freio.
+13. Em 2026-11-10, foi criado e executado um notebook local de Leclerc, volta 17,
+    com mapa de velocidade e os pontos de curvas do circuito. Não foi implementada
+    a associação de eventos a regiões de curva da Etapa 5.
 
 ## Estado implementado
 
 - Python 3.12; layout `src/`, instalado com `python -m pip install -e .`.
-- Dependências: FastF1 `>=3.8.3,<3.9`, pandas `>=2.2,<3`, pyarrow `>=18,<24`.
+- Dependências: FastF1 `>=3.9.2,<3.10`, pandas `>=2.2,<3`, pyarrow `>=18,<24`.
+  Atualização em 2026-11-10 para suportar a autenticação oficial; os resultados
+  históricos com 3.8.3 mantêm sua proveniência, sem regravação.
 - `scripts/collect_data.py` chama `f1_analysis.cli` e a pipeline de coleta.
 - `collection/` contém coletores de sessão, voltas, telemetria e circuito,
   além de pipeline e manifesto.
+- `collection/authentication.py` carrega as variáveis oficiais do ambiente ou
+  `.env.local`; `scripts/authenticate_f1.py` verifica/obtém token. As coletas
+  genérica e seletiva configuram essas variáveis antes do acesso ao FastF1.
 - `collection/qualifying_segments.py` concentra extração e validação dos limites
   de Q, incluindo o adaptador isolado ao atributo privado do FastF1.
 - `processing/qualifying_laps.py` implementa a preparação de Q.
@@ -115,6 +125,169 @@ imports e formatação.
 
 Dados, cache, logs e ambiente virtual estão ignorados pelo Git. Esses dados
 não acompanham automaticamente uma cópia apenas dos arquivos versionados.
+
+## Autenticação F1 TV e Brasil 2026 / Norris
+
+Pedido de 2026-11-10: usar os scripts existentes para coletar o GP do Brasil e
+replicar a análise visual para Norris. Foi assumida a classificação Q. O calendário
+FastF1 identificou São Paulo como round 20, Q em 2026-11-07 e evento em 2026-11-08.
+
+Primeira execução: `scripts/collect_data.py --season 2026 --event Brazil --session Q
+--telemetry --drivers NOR`, ainda com FastF1 3.8.3. Retorno 1, status partial;
+SessionInfo, timing, car e pos indisponíveis. Os quatro coletores registraram
+DataNotLoadedError. Nessa tentativa, nenhum raw/processed do Brasil foi produzido;
+manifesto e log registraram a tentativa. Consultas diagnósticas ao Index 2026 e
+SessionInfo oficial retornaram HTTP 401.
+
+A nota oficial do FastF1 3.9.0 confirma a exigência de F1 TV Access ou superior
+e o suporte ao login. Fonte consultada:
+https://github.com/theOehrly/Fast-F1/releases/tag/v3.9.0.
+O projeto/venv foram atualizados para FastF1 3.9.2, faixa >=3.9.2,<3.10.
+`configure_cache` usa agora `Cache.configure(cache_dir=...)`; o adaptador privado
+de `_session_split_times` foi revisado contra core.py/_api.py de 3.9.2, preservando
+sentinela e critérios. `pip check` passou.
+
+O usuário autorizou explicitamente login sempre que necessário e pediu variáveis
+de ambiente/função de autenticação. Foi implementado `collection/authentication.py`
+e o comando `scripts/authenticate_f1.py`. `configure_authentication(Settings())`
+carrega apenas `F1_USERNAME` e `F1_PASSWORD` de `.env.local`, com precedência do
+ambiente existente, sem expansão de shell ou exposição dos valores. A função
+`authenticate()` delega ao gerenciador nativo do FastF1 3.9.2, isolando o uso de
+`internals.f1account`; importar o módulo não lê credenciais nem faz login.
+`--force` permite renovação explícita; `--project-root` permite outra raiz.
+
+As credenciais fornecidas foram configuradas somente no `.env.local` ignorado
+pelo Git, sem incluir seus valores nesta documentação. `.env.example` contém
+placeholders. Login real concluído com `Sign-in successful.`; uma segunda
+verificação confirmou token válido e reutilizado. O token é mantido na pasta
+do usuário pelo próprio FastF1. O carregamento de credenciais é integrado a
+`configure_cache`, usado pelas coletas; a autenticação ocorre quando o FastF1
+acessa a fonte, preservando uso do cache sem forçar login. Processamento e
+notebooks permanecem locais e independentes da autenticação.
+
+Execução autenticada de `collect_data.py --season 2026 --round 20 --session Q
+--telemetry --drivers NOR`: retorno 0, success, 24 telemetrias salvas, zero falhas.
+Persistidos session.json, 391 laps, circuit.parquet com 15 marcadores e Distance
+em 15/15, além das 24 voltas de NOR. O manifesto registra as tentativas de coleta.
+`process_qualifying.py --season 2026 --round 20` gravou 391 linhas no processed:
+232 Q1, 119 Q2, 40 Q3; 141 com validade básica e zero push laps. Todas as linhas
+são WET, excluídas por `wet_track`; a seleção atual exige pista seca.
+
+A proposta inicial de escolher a melhor push lap não se aplica a essa sessão.
+Para cumprir a inspeção visual, somente o notebook escolhe a menor LapTime entre
+as voltas NOR com IsBasicValid=True, desempate por LapNumber: **volta 23, Q3,
+1:27.470, INTERMEDIATE**. IsValidForAnalysis/IsPushLap continuam False. Não foram
+alterados critérios científicos, nem gerados eventos de freio/acelerador do Brasil.
+
+`notebooks/norris_brasil_2026_velocidade_curvas.ipynb` foi executado com sete
+células de código e duas figuras incorporadas, ambas inspecionadas visualmente.
+Reutiliza o método de Monza: relógio SessionTime validado, nearest até 150 ms
+apenas para cor, X/Y originais dos 15 marcadores. Usa 330 car e 334 pos; 305 pos
+receberam velocidade, delta mediano 51 ms e máximo 150 ms; 303 segmentos
+coloridos, 29 cinza e um descartado por gap pos de 1,06 s. Rotação de 90° apenas
+visual, aplicada igualmente; Distance não entra nessa análise.
+
+T1: recorte manual 4–8 s definido após inspecionar Interlagos. Mínimo observado
+81 km/h em 7,212 s; vizinhas 82 km/h em 7,052 s e 83 km/h em 7,492 s, janela de
+440 ms. Marcador raw X=−2393,436279, Y=−8518,955078 (1/10 m). Posições inside:
+7,203 s, X=−2287/Y=−8501, distância 10,794 m; 7,403 s, X=−2244/Y=−8485,
+15,325 m. Vizinhas externas: 7,023 s, X=−2326/Y=−8511, 6,790 m; 7,683 s,
+X=−2186/Y=−8453, 21,767 m. Maior gap pos nessa janela expandida: 280 ms.
+A posição observada mais próxima de T1 em toda a volta é anterior: 6,702 s,
+X=−2376/Y=−8517, 1,755 m. As posições inside não coincidem com o marcador.
+São distâncias de observações, sem garantia de todos os X/Y possíveis ou do
+mínimo físico entre amostras; a janela pressupõe o vale observado.
+
+Verificações manuais: login/reutilização do token, coleta e processamento reais,
+execução do notebook com FastF1/rede externa e escrita nos dados bloqueados,
+Ruff. Nenhuma suíte automatizada foi criada. Associações e tabelas são cálculos
+em memória com resultados incorporados ao notebook; os novos Parquets são
+somente os da coleta e da preparação de voltas. Monza não foi reprocessado.
+Conferência final de integridade: os 105 arquivos protegidos anteriores
+(dados de Monza e seu notebook, excluindo manifesto) conservaram os hashes.
+Durante a execução do notebook de Norris, os 134 arquivos protegidos
+(raw/processed incluindo manifesto e notebook de Monza) conservaram hashes e
+mtimes. Conferência dos 51 arquivos compartilháveis, logs e JSON raw não encontrou
+as credenciais nem o token; `.env.local` foi confirmado como ignorado pelo Git.
+
+## Inspeção visual local: notebook de Leclerc, volta 17
+
+Arquivo: `notebooks/lec_volta17_velocidade_curvas.ipynb`, criado a pedido do
+usuário em 2026-11-10. Lê os Parquets locais de LEC/lap=17, season=2026,
+round=13, Q, e `data/raw/circuits/season=2026/round=13/circuit.parquet`.
+Inclui tabelas de marcadores/associação temporal e mapa de velocidade com
+LineCollection/plasma, contorno e rótulos T1–T11. Notebook executado em kernel
+da venv, com resultados e figura incorporados; imagem também inspecionada
+visualmente. O extra opcional `notebooks` instala Matplotlib/ipykernel e já
+foi instalado nesta venv. Selecione esse interpretador no VS Code e execute
+as células em ordem; o README contém os comandos.
+
+Reutiliza apenas a validação temporal do projeto. Para colorir a trajetória,
+associa a cada posição a velocidade real mais próxima no relógio validado,
+com tolerância de 150 ms. Registra índices raw, os dois tempos e seus deltas
+na tabela `position_speed`, somente em memória. Essa associação não é uma
+medição sincronizada e não foi incorporada às pipelines de eventos. Segmentos
+retos ligam posições originais consecutivas; sua cor usa a associação da posição
+inicial. Sem velocidade dentro da tolerância, ficam cinza; gaps pos > 1 s não
+são ligados. Não há interpolação de canais, timestamps novos ou fechamento
+artificial da volta.
+
+Curvas usam os X/Y do Parquet, sem projeção na trajetória, ápices ou Distance.
+Distance está nula nos 11 marcadores, sem impedir o mapa. Rotação de 90° é
+somente visual, aplicada igualmente aos dois conjuntos, e pode ser zerada;
+não é rotação oficial persistida. Angle desloca apenas os rótulos.
+
+Conferência real: 307 amostras car e 311 pos; 286 posições receberam velocidade,
+25 ficaram sem correspondência. Delta mediano 59 ms e máximo 140 ms; 285
+segmentos coloridos, 25 cinza, nenhum descartado por gap/coordenadas. Faixa de
+velocidade observada: 74–336 km/h. As quatro células de código executaram sem
+erros, com FastF1/cache/rede externa bloqueados; Ruff passou. Todos os 105
+arquivos raw/processed existentes conservaram hashes e mtimes. Nenhum Parquet
+ou manifesto foi regravado. A exportação PNG é opcional, descrita no notebook;
+o gráfico persistido nesta tarefa está na saída do próprio `.ipynb`.
+
+### Conferência da T1: mínimo local de LEC17 e HAM14
+
+Em 2026-11-10, a pedido do usuário, o mesmo notebook recebeu a comparação
+apenas da T1, com tabelas e uma figura temporal/espacial para os dois pilotos.
+Foram mantidos os resultados anteriores. O recorte manual 9,0–12,5 s seleciona
+o primeiro vale local, conferido diretamente no raw; não constitui segmentação
+automática da curva. Um recorte de toda a chicane mistura outro vale posterior.
+
+Janela operacional do mínimo: amostra car imediatamente anterior até a posterior,
+ambas com velocidade maior. Pressupõe que a queda/retomada observada represente
+o vale local; mínimo físico e possíveis oscilações entre amostras são desconhecidos.
+Usa o relógio comum validado, todas as posições inside, última before e primeira
+after. As vizinhas externas são contexto fora da janela. Não usa nearest de
+150 ms, interpolação, Distance ou inferência de ápice. Distâncias euclidianas
+X/Y são divididas por 10 para metros, conforme unidades documentadas no FastF1
+instalado; dados raw permanecem nas tabelas. Gráfico espacial usa eixos originais
+relativos à T1, sem rotação; linhas entre pontos são apenas guias visuais.
+
+T1 raw: X=−569,5805053710938; Y=8153,724609375.
+
+- LEC17: 84/83/86 km/h em 11,775/11,935/12,135 s. Janela de 360 ms,
+  gaps car 160/200 ms. Inside: 11,796 s (−380;8307), 11,936 s (−346;8313),
+  12,116 s (−303;8321), distâncias 24,379/27,451/31,472 m ao marcador.
+  Before: 11,616 s (−421;8295), 20,502 m; after: 12,356 s (−248;8339),
+  37,113 m. Maior gap pos na janela com vizinhas: 240 ms.
+- HAM14: 81/80/81 km/h em 11,773/12,013/12,373 s. Janela de 600 ms,
+  gaps car 240/360 ms. Inside: 11,853 s (−303;8321) e 12,193 s (−260;8334),
+  distâncias 31,472/35,824 m. Before: 11,573 s (−400;8302), 22,526 m;
+  after: 12,553 s (−199;8373), 43,059 m. Maior gap pos: 360 ms.
+
+Posições mais próximas da T1 na volta: LEC em 10,596 s, 1,791 m; HAM em
+10,673 s, 0,627 m. Os primeiros mínimos locais observados ocorrem depois dessa
+aproximação e suas janelas não contêm posições observadas junto ao marcador.
+Isso não prova erro no marcador nem impõe limites matemáticos a todos os X/Y
+entre amostras: CircuitInfo é anotação manual, sem garantia de mínimo/apex.
+Conclusão restrita à T1 e às duas voltas; não generalizar para todos os eventos.
+
+As seis células de código do notebook executaram, com dados locais e bloqueio
+de FastF1/cache/rede externa. As figuras foram inspecionadas e Ruff passou.
+Resultados calculados somente em memória e preservados nas saídas do notebook;
+nenhum novo Parquet ou manifesto. Hashes e mtimes dos 105 arquivos existentes
+raw/processed permaneceram iguais. Nenhum detector geral de curvas foi criado.
 
 ## Estado atual: Etapa 4.2, acelerador com schema e algoritmo versão 1
 
