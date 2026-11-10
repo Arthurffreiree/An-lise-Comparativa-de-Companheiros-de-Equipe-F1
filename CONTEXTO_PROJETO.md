@@ -43,6 +43,13 @@ test. A validação é manual; Ruff permanece como ferramenta opcional de estilo
 imports e formatação.
 Em 2026-11-10, o usuário solicitou explicitamente um notebook de testes visuais;
 foi criado como inspeção manual, sem introduzir uma suíte automatizada.
+A partir da Etapa 5.1, cada nova etapa de implementação deve incluir notebook
+próprio de validação, com nome associado à etapa, dados reais, integridade,
+resultados concretos, visualizações pertinentes e limitações. Deve ser documentado,
+reexecutável e independente da execução do pipeline, sem alterar raw/processed,
+coletar dados ou duplicar a implementação. Execute quando houver suporte e
+registre impedimentos reais; notebooks não substituem auditoria dos arquivos.
+Não se exigem notebooks retroativos nem testes automatizados.
 
 ## Histórico das decisões
 
@@ -80,6 +87,9 @@ foi criado como inspeção manual, sem introduzir uma suíte automatizada.
 13. Em 2026-11-10, foi criado e executado um notebook local de Leclerc, volta 17,
     com mapa de velocidade e os pontos de curvas do circuito. Não foi implementada
     a associação de eventos a regiões de curva da Etapa 5.
+14. Em 2026-11-10, a Etapa 5.1 persistiu âncoras espaciais observadas dos marcadores
+    nas push laps, com correspondência ordenada e notebook próprio executado.
+    Não detecta mínimos de velocidade, ápices ou fronteiras de curva.
 
 ## Estado implementado
 
@@ -97,6 +107,9 @@ foi criado como inspeção manual, sem introduzir uma suíte automatizada.
   de Q, incluindo o adaptador isolado ao atributo privado do FastF1.
 - `processing/qualifying_laps.py` implementa a preparação de Q.
   `processing/cli.py` recebe os argumentos de `scripts/process_qualifying.py`.
+- `processing/corner_mapping/` implementa a Etapa 5.1: `marker_matching.py`,
+  `pipeline.py` e `cli.py`; entrada `scripts/map_corner_anchors.py`.
+  Usa apenas seleção, circuito e telemetrias locais, sem FastF1/cache/rede.
 - `processing/telemetry/` contém `temporal_validation.py`, `braking_events.py`,
   `position_matching.py`, `pipeline.py` e `cli.py`. A entrada é
   `scripts/process_telemetry_events.py`.
@@ -120,11 +133,146 @@ foi criado como inspeção manual, sem introduzir uma suíte automatizada.
 | `data/raw` | Dados preservados da coleta e manifesto |
 | `data/processed/laps` | Voltas de Q com decisões metodológicas |
 | `data/processed/events` | Eventos de freio/acelerador, com auditorias próprias por sessão |
+| `data/processed/corner_mapping` | Âncoras observadas dos marcadores e auditoria própria |
 | `data/features` | Reservada para etapas futuras |
 | `logs` | Logs; processamento também usa `collection.log` |
 
 Dados, cache, logs e ambiente virtual estão ignorados pelo Git. Esses dados
 não acompanham automaticamente uma cópia apenas dos arquivos versionados.
+
+## Etapa 5.1: âncoras espaciais dos marcadores
+
+Implementada em 2026-11-10. Saídas por sessão em
+`data/processed/corner_mapping/season=YYYY/round=RR/Q/`:
+`corner_anchors.parquet` e `processing.json`. Algoritmo/schema versão 1; 27
+colunas com listas Arrow explícitas, incluindo o nome nativo `element` das listas
+Parquet para preservar igualdade de schema na releitura. Função pública
+`map_corner_anchors()` e CLI `scripts/map_corner_anchors.py`, com season, round
+ou all, force, project-root e parâmetros de correspondência.
+
+Seleção continua exclusivamente no qualifying_laps.parquet, IsPushLap=True.
+Reutiliza seleção e identidade existentes, escrita atômica, logging, paths,
+validação temporal e struct de posições. Apenas pos participa da geometria;
+car não define elegibilidade nem relógio. Índices são posições das linhas no
+Parquet completo. SessionTime é canônico, Time relativo à volta é preservado,
+Date é auditado quando disponível. Não há fallback temporal nesta etapa.
+
+Elegibilidade: X/Y numéricos finitos, SessionTime/Time conhecidos e não duplicados,
+Status=OnTrack. Duplicatas são excluídas por todas as ocorrências, com motivos
+por índice. Retrocesso de SessionTime ou origens temporais contraditórias
+inviabilizam a volta; não há ordenação corretiva, preenchimento ou deduplicação.
+As vizinhas são sempre as imediatamente anteriores/posteriores no pos original,
+mesmo que inválidas. A auditoria conta todas as observações e conserva os gaps.
+
+Number/Letter definem ordem nominal crescente/lexicográfica, registrada e
+conferida contra os timestamps. Marcadores inválidos ou duplicados mantêm linhas
+inconclusivas e MarkerRowIndex. Distance e Angle não participam da associação.
+Escala conferida no FastF1 instalado 3.9.2, core.Telemetry e _api.position_data:
+X/Y em 1/10 m desde 2020. Conversão explícita hypot(dx,dy)/10; temporadas
+anteriores são recusadas até validar sua escala. Não representa distância ao
+ápice, distância percorrida nem erro absoluto de localização.
+
+Padrões: até 5 candidatos por marcador, entre os mais próximos dentro de
+d_min + 10 m. Programação dinâmica em DAG maximiza marcadores associados,
+minimiza a soma de distâncias e desempata por índices. Arestas admitem índices
+iguais, portanto não exigem um ponto distante para separar marcadores próximos.
+Sem combinação ordenada, a linha permanece sem âncora. A escolha não expande o
+conjunto de candidatos; truncamento por K é registrado.
+
+Passagens forward/backward calculam o menor custo de um caminho que inclua
+cada candidato, mantendo a cobertura ótima. Mais de um candidato com aumento
+de custo total <= 2 m gera ambiguidade; o limite é operacional e configurável,
+sem interpretação de confiança estatística. O aviso espacial padrão é 25 m,
+o de gap é 1 s. Ambos geram ambiguidade, não falha fatal de execução. Amostras
+compartilhadas e vizinhas incompletas/inválidas também tornam a escolha ambígua.
+
+Estados: mapped (coerente nos critérios), ambiguous (escolha retida com
+limitações), unmapped (sem associação ordenada no conjunto de candidatos) e
+insufficient_data (marcador/trajetória/entrada inutilizável). Dados insuficientes
+mantêm campos de âncora nulos. SelectionRow/MarkerRowIndex preservam a ligação
+com entradas, inclusive rejeitadas. CandidatePositions conserva índices, tempos,
+distâncias e aumentos de custo; null no custo significa cobertura ótima inviável.
+AnchorPositions conserva before/anchor/after, RawRowIndex, SessionTimeSeconds,
+LapTimeSeconds, X/Y/Z, Status, DeltaFromPreviousMs e Date original ISO. A primeira
+diferença temporal da lista é nula. Não delimita um instante exato de passagem.
+
+Proveniência: hashes de seleção, circuito, telemetrias relevantes e módulos
+utilizados; versões de bibliotecas/algoritmo/schema; parâmetros; hash da saída;
+auditoria por volta e qualidade por marcador/piloto. Skip exige fingerprint e
+hash válidos e execução anterior sem falhas. Mudanças invalidam automaticamente;
+force regrava. Qualidade não torna o comando uma falha; erros reais de entrada,
+identidade, processamento ou escrita continuam identificáveis e retornam 1.
+Escrita atômica por arquivo, sem transação conjunta; hashes detectam divergência
+após interrupção. Um escritor por partição.
+
+### Resultados persistidos e inspeção real
+
+Monza 2026, round 13, Q: 96 push laps, 22 pilotos e 11 marcadores, Distance nulo.
+1.056 linhas persistidas: **824 mapped, 232 ambiguous, 0 unmapped, 0
+insufficient_data**. Todas possuem uma escolha, inclusive ambíguas. Zero
+inversões finais e independentes; um empate temporal, duas linhas compartilhadas.
+30.688 amostras pos auditadas, nenhuma excluída; 50 gaps > 1 s ao longo dos streams.
+
+Mediana global 2,666743 m, p95 10,028677 m, p99 16,222566 m, máximo 57,689023 m.
+Medianas T1–T11: 1,599; 1,457; 4,753; 1,985; 2,341; 3,480; 2,635; 3,009;
+3,585; 4,683; 3,973 m. T3 tem maior dispersão central (p95 15,869 m).
+O README/notebook apresentam quartis/percentis/extremos por curva.
+225 linhas com alternativas plausíveis, 16 com faixa truncada por K, 9 com gap
+local > 1 s e 4 acima do aviso de 25 m. Categorias sobrepostas. Maior gap local
+1.319 ms (BOT2/T1 e PER2/T2); mediana do maior gap das vizinhas: 320 ms.
+
+| Caso | Curva | RawRowIndex | Tempo de volta (s) | Distância (m) | Status |
+| --- | --- | ---: | ---: | ---: | --- |
+| LEC17 | T1 | 76 | 10,596 | 1,791431 | ambiguous |
+| LEC17 | T2 | 97 | 13,075 | 1,664151 | ambiguous |
+| HAM14 | T1 | 83 | 10,673 | 0,626578 | mapped |
+| HAM14 | T2 | 102 | 13,233 | 2,602949 | mapped |
+
+T1 reproduz as referências anteriores sem hardcode. LEC17 também admite a
+posição em 10,856 s a 1,902777 m, aumento de custo apenas 0,111346 m, justificando
+ambiguous. A associação ordenada mantém T1 antes de T2 nos dois casos.
+
+SAI2/T4 e T5 compartilham raw 251 em 33,983 s, distâncias 7,471447 m e 57,689023 m.
+O raw repete coordenadas perto da chicane por vários timestamps, depois salta
+de X/Y=6742/14597 para 7689/15188 em 280 ms. Isso exige revisão do posicionamento;
+não comprova corte de pista ou trajetória contínua entre os pontos. RUS7/T11,
+ANT15/T8 e NOR9/T10 combinam distâncias >25 m com gaps >1 s. HAM14/T9 tem
+21,670057 m e gap de 840 ms, ainda mapped por estar abaixo dos avisos: ler
+métricas além do status é obrigatório para interpretação científica.
+
+CLI executada com bloqueios de FastF1, rede, cache e escrita nas entradas.
+Skip preservou hashes/mtimes. Force foi efetivamente executado; alteração da
+margem de ambiguidade para 3 m invalidou sem force e produziu 720 mapped/336
+ambiguous. Os padrões foram restaurados, retornando 824/232. `--all` também
+gerou saída vazia com schema completo para Brasil/round 20: zero push laps,
+sem inspecionar suas 24 telemetrias fora da seleção. Esses dois produtos estão
+persistidos; a configuração de 3 m foi apenas uma conferência e não é a vigente.
+
+Notebook obrigatório `notebooks/step_5_1_corner_mapping.ipynb` criado e executado:
+integridade e hashes, conferência de todos os candidatos/âncoras/vizinhas contra
+o raw, tabelas HAM14/LEC17, mapas individuais, zoom T1/T2, validação de ordem de
+todas as voltas, boxplot e extremos por curva, inspeção de SAI2/BOT2/LEC17/BOT8.
+As cinco figuras foram inspecionadas visualmente. Não executa nem reimplementa
+o algoritmo; consome o produto persistido e os raw necessários. Novas observações
+analíticas, como o salto espacial de SAI2, ficam no notebook/documentação e não
+criam uma segunda classificação de produção. Nenhum exemplo de unmapped ou
+insufficient_data ocorreu nos dados reais; os ramos não foram validados por
+dados simulados. Não foi criada suíte nem script de teste.
+
+Conferência final: notebook com 10 células de código executadas, zero erros e
+cinco figuras incorporadas (~599 KB). O recorte SAI2 mostrou 13 repetições
+consecutivas de X/Y e salto de 111,63 m em 280 ms. Durante o notebook, os 137
+arquivos raw/processed conservaram hashes/mtimes. Comparação contra o início da
+tarefa: **154 arquivos protegidos intactos**, incluindo raw/manifesto, seleções,
+eventos de freio/acelerador, cache e os dois notebooks anteriores. Foram criados
+somente os quatro produtos de corner_mapping (Monza e Brasil vazio) e o novo
+notebook nesse conjunto de dados. Ruff check e format --check passaram nos novos
+módulos/script/notebook; diff --check sem erros. AGENTS e README foram atualizados.
+
+Há base observacional para começar o estudo da Etapa 5.2, condicionada à revisão
+dos casos ambíguos/distantes, da amostragem e do posicionamento. Essa etapa não
+foi iniciada: não há novos mínimos de velocidade, ápices, regiões de curva,
+associações de eventos, features ou ML. O notebook anterior de Leclerc é protegido.
 
 ## Autenticação F1 TV e Brasil 2026 / Norris
 

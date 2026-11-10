@@ -13,6 +13,14 @@
 - Após mudanças relevantes, atualize `CONTEXTO_PROJETO.md` com decisões,
   resultados efetivamente verificados e pendências. Diferencie dados persistidos
   de conferências feitas somente em memória.
+- A partir da Etapa 5.1, cada nova etapa de implementação deve incluir um notebook
+  próprio de validação, com nome associado à etapa e dados reais processados.
+  Inclua integridade, resultados concretos, visualizações pertinentes e limitações.
+  O notebook deve ser documentado, reexecutável e independente da execução do
+  pipeline: não modificar raw/processed, fazer coleta ou implementar o pipeline
+  novamente. Execute-o quando houver suporte e registre impedimentos reais.
+  Notebooks complementam a auditoria dos arquivos, sem substituí-la ou criar uma
+  suíte de testes. Não são exigidos notebooks retroativos nesta convenção.
 
 Estas orientações registram decisões anteriores; novas instruções explícitas
 do usuário podem atualizá-las. Pendências documentadas não são ordens para

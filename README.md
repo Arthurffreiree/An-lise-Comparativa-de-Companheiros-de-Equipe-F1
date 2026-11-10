@@ -8,6 +8,8 @@ de incerteza. Esta versão implementa coleta, armazenamento, cache, preparação
 local das voltas de classificação, coleta seletiva de telemetria e **validação
 temporal e detecção de eventos de frenagem e acelerador nas amostras originais**.
 Regiões de curvas, perfis de pilotagem e Machine Learning permanecem etapas futuras.
+A Etapa 5.1 acrescenta âncoras observadas dos marcadores de curvas nas push laps,
+com correspondência ordenada, auditoria e notebook próprio de validação.
 
 Para retomar o desenvolvimento em outra conversa do Codex, consulte
 [CONTEXTO_PROJETO.md](CONTEXTO_PROJETO.md), com decisões, histórico resumido e
@@ -144,11 +146,13 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   │   └── manifest.json
 │   ├── processed/laps/             # voltas de Q com flags e motivos
 │   ├── processed/events/           # freio e acelerador, com metadados próprios
+│   ├── processed/corner_mapping/   # âncoras dos marcadores e auditoria espacial
 │   └── features/                   # reservado para etapas futuras
 ├── logs/                           # criado automaticamente, ignorado pelo Git
 ├── notebooks/
 │   ├── lec_volta17_velocidade_curvas.ipynb
-│   └── norris_brasil_2026_velocidade_curvas.ipynb
+│   ├── norris_brasil_2026_velocidade_curvas.ipynb
+│   └── step_5_1_corner_mapping.ipynb
 ├── src/f1_analysis/
 │   ├── cli.py
 │   ├── collection/
@@ -166,6 +170,7 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   │   ├── __init__.py
 │   │   ├── qualifying_laps.py
 │   │   ├── cli.py
+│   │   ├── corner_mapping/         # marker_matching.py, pipeline.py e cli.py
 │   │   └── telemetry/
 │   │       ├── temporal_validation.py
 │   │       ├── braking_events.py
@@ -186,7 +191,8 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   ├── process_qualifying.py
 │   ├── collect_push_telemetry.py
 │   ├── process_telemetry_events.py
-│   └── process_throttle_events.py
+│   ├── process_throttle_events.py
+│   └── map_corner_anchors.py
 ├── .gitignore
 ├── .python-version
 ├── README.md
@@ -1552,6 +1558,199 @@ As sete células de código executaram com FastF1/rede externa e escrita nos dad
 bloqueados; figuras inspecionadas e Ruff aprovado. Associações e tabelas existem
 em memória e nas saídas do notebook. Não foram criados Parquets de eventos ou de
 telemetria processada para o Brasil.
+
+## Mapeamento de marcadores nas push laps — Etapa 5.1
+
+`processing/corner_mapping/` consome somente `IsPushLap=True` da seleção local,
+o circuito e as telemetrias correspondentes. Reutiliza seleção, identidade,
+validação temporal, estrutura de posições, paths, logging e escrita atômica.
+Analisa exclusivamente `DataStream=pos`, sem depender do fluxo car. Não importa
+FastF1, consulta rede/cache ou altera raw, qualifying laps e eventos existentes.
+
+```powershell
+.venv\Scripts\python.exe scripts/map_corner_anchors.py --season 2026 --round 13
+.venv\Scripts\python.exe scripts/map_corner_anchors.py --season 2026 --round 13 --force
+.venv\Scripts\python.exe scripts/map_corner_anchors.py --season 2026 --all
+```
+
+Saídas: `data/processed/corner_mapping/season=YYYY/round=RR/Q/` com
+`corner_anchors.parquet` e `processing.json`. `--all` descobre somente processed
+local; `--project-root` e `F1_ANALYSIS_ROOT` seguem o padrão existente. Retornos:
+0 para execução bem-sucedida/skip, mesmo com limitações de qualidade; 1 para
+falhas reais de entrada/processamento/escrita; 2 para argumentos inválidos.
+
+### Trajetória, candidatos e ordem
+
+O índice é a posição da linha no Parquet raw completo. A ordem original de pos
+é preservada. A auditoria contabiliza SessionTime/Time/Date, coordenadas,
+Status, ausências, duplicatas, retrocessos, gaps e amostras excluídas.
+SessionTime é canônico; não há fallback de relógio nesta etapa. A busca aceita
+X/Y numéricos finitos, SessionTime/Time conhecidos e não duplicados e Status
+exatamente OnTrack. Todas as ocorrências de timestamps duplicados são excluídas
+da busca. Retrocesso de SessionTime ou contradição entre origens dos relógios
+inviabiliza a volta; nenhum timestamp é corrigido. Date é conferido quando
+disponível; ausência de Date não impede usar SessionTime/Time coerentes.
+As vizinhas continuam sendo as imediatamente adjacentes no pos original,
+inclusive observações inválidas, que recebem limitações explícitas.
+
+Marcadores são ordenados por Number crescente e Letter lexicográfica, com
+sufixo vazio primeiro. A ordem nominal é conferida contra a trajetória;
+marcadores inválidos/duplicados permanecem como linhas inconclusivas identificadas
+pelo índice original. Não se infere uma ordem usando Angle ou Distance.
+
+A distância é `hypot(pos.X - marker.X, pos.Y - marker.Y) / 10`, em metros.
+A escala foi conferida nos docstrings `core.Telemetry` e `_api.position_data`
+do FastF1 3.9.2: décimos de metro desde 2020. A CLI recusa temporadas anteriores,
+cuja escala não foi validada nesta etapa. Distance nulo não impede o mapeamento.
+
+Para cada marcador, são retidas até K observações mais próximas dentro de uma
+faixa relativa à menor distância. Programação dinâmica procura a combinação
+com maior cobertura de marcadores e, em seguida, menor soma de distâncias,
+respeitando índices/timestamps **não decrescentes**. Empates de custo são
+resolvidos deterministicamente pela sequência de índices dos candidatos.
+Não há penalidade artificial em metros para pular um marcador; conflitos sem
+solução mantêm a linha sem âncora. A busca não expande os candidatos para impor
+uma correspondência distante. Índices iguais são permitidos e marcados como
+ambíguos quando compartilhados por curvas.
+
+| Parâmetro CLI | Padrão | Significado operacional |
+| --- | ---: | --- |
+| `--candidate-count` | 5 | Máximo de candidatos por marcador |
+| `--candidate-band-meters` | 10 | Candidato até menor distância + 10 m |
+| `--ambiguity-delta-meters` | 2 | Aumento máximo da soma de distâncias de uma alternativa ordenada com a mesma cobertura ótima |
+| `--distance-warning-meters` | 25 | Âncora mais distante recebe aviso e status ambiguous; não é descartada |
+| `--max-gap-seconds` | 1 | Aviso de gap temporal, inclusive perto da âncora |
+
+Todos são positivos, explícitos e independentes de piloto. Não são limites de
+erro físico nem scores de confiança. A ambiguidade usa o custo de caminhos
+ordenados alternativos, calculado por passagens forward/backward. Não basta a
+distância isolada do segundo ponto. A escolha principal é preservada mesmo
+quando há alternativas plausíveis; o limite de K é registrado quando truncou
+a faixa. As conclusões são condicionais ao conjunto de candidatos.
+
+### Schema e estados
+
+Schema Arrow explícito versão 1, 27 colunas, incluindo listas de structs nativas.
+Mantém uma linha por marcador e linha selecionada, inclusive para entradas
+insuficientes. `SelectionRow` permite auditar inclusive seleções rejeitadas;
+identidades inválidas não são inventadas para preencher campos ausentes.
+
+| Colunas | Conteúdo |
+| --- | --- |
+| Season, Round, Session, Driver, DriverNumber, LapNumber, QualifyingSegment | Identidade consumida da seleção, conferida no raw |
+| SelectionRow, MarkerRowIndex | Índices posicionais originais da seleção/circuito |
+| CornerOrder, CornerNumber, CornerLetter, MarkerX, MarkerY | Ordem nominal e identificadores/coordenadas do marcador |
+| PositionRawRowIndex, PositionSessionTimeSeconds, PositionLapTimeSeconds, MarkerDistanceMeters | Âncora principal e distância euclidiana observada |
+| UnconstrainedPositionRawRowIndex, UnconstrainedMarkerDistanceMeters | Melhor candidata geométrica independente, para comparação de ordem |
+| CandidateCount, PlausibleCandidateCount, CandidatePositions | Candidatos e seus índices, tempos, distâncias e aumento de custo ordenado |
+| AnchorPositions, AnchorMaxGapMs | Amostras before/anchor/after e maior gap local |
+| MappingStatus, MappingLimitations | Estado e lista de limitações interpretáveis |
+
+`CandidatePositions.OrderedCostIncreaseMeters=null` indica que o candidato não
+participa de uma combinação com a cobertura máxima encontrada. Valores até a
+margem de ambiguidade são plausíveis sob o critério operacional. As listas
+`AnchorPositions` reutilizam o struct de posições anterior e acrescentam Date
+original em ISO: Role, RawRowIndex, SessionTimeSeconds, LapTimeSeconds, X/Y/Z,
+Status, DeltaFromPreviousMs e Date. O primeiro delta é nulo; os demais referem-se
+à amostra anterior da lista. Campos de âncora e lista ficam nulos sem associação.
+
+- `mapped`: âncora ordenada sem alternativas próximas ou limitações locais que
+  exijam ambiguidade. Ainda pode haver distância relevante abaixo do aviso.
+- `ambiguous`: múltiplas alternativas ordenadas, amostra compartilhada, distância
+  acima do aviso, gap grande ou vizinhança incompleta/inválida. A âncora escolhida
+  continua disponível para inspeção, sem promessa de alta precisão.
+- `unmapped`: existem observações elegíveis, mas o marcador ficou sem associação
+  na combinação ordenada; o motivo é preservado.
+- `insufficient_data`: marcador inválido ou falta de trajetória utilizável,
+  incluindo falhas de entrada/identidade registradas na auditoria.
+
+### Proveniência e idempotência
+
+`processing.json` guarda versões de algoritmo/schema, hashes da seleção,
+circuito, telemetrias examinadas, módulos usados, versões de bibliotecas,
+parâmetros, hash da saída, auditoria por volta, exclusões/gaps e resumo de qualidade
+por curva/piloto. Qualidade e falha de execução são conceitos separados.
+Entradas/parâmetros/implementação inalterados e hash da saída conferido fazem
+skip sem regravar o produto ou a auditoria. Mudanças invalidam automaticamente;
+`--force` regrava. Resultados com falhas de execução são tentados novamente.
+Cada arquivo é substituído atomicamente; não há transação entre os dois. Se
+houver interrupção entre escritas, os hashes impedem reutilização incoerente.
+Use um escritor por partição.
+
+Conferência real: skip preservou hashes/mtimes; force reproduziu os mesmos
+registros e regravou o arquivo; alterar a margem de ambiguidade de 2 para 3 m
+invalidou a saída e mudou os ambíguos de 232 para 336. Os padrões foram restaurados.
+`--all` processou Monza e produziu um dataset vazio, com schema completo, para
+São Paulo/round 20, que possui zero push laps pelo critério vigente de pista seca.
+
+### Validação real de Monza 2026, round 13, Q
+
+96 push laps de 22 pilotos × 11 marcadores = **1.056 linhas persistidas**:
+**824 mapped, 232 ambiguous, zero unmapped e zero insufficient_data**. Todas
+têm uma âncora escolhida, incluindo as ambíguas. Nenhuma inversão temporal;
+um empate, envolvendo duas linhas que compartilham uma amostra.
+
+| Caso | Curva | RawRowIndex | Tempo de volta (s) | Distância (m) | Status |
+| --- | --- | ---: | ---: | ---: | --- |
+| LEC17 | T1 | 76 | 10,596 | 1,791 | ambiguous |
+| LEC17 | T2 | 97 | 13,075 | 1,664 | ambiguous |
+| HAM14 | T1 | 83 | 10,673 | 0,627 | mapped |
+| HAM14 | T2 | 102 | 13,233 | 2,603 | mapped |
+
+As referências da T1 foram reproduzidas sem hardcode. Para LEC17/T1, outra
+observação em 10,856 s fica a 1,903 m e aumenta o custo ordenado em apenas
+0,111 m: a escolha principal coincide com a anterior, mas é ambígua.
+
+| Curva | Mediana (m) | p95 (m) | Máximo (m) |
+| --- | ---: | ---: | ---: |
+| T1 | 1,599 | 3,627 | 8,961 |
+| T2 | 1,457 | 3,901 | 9,850 |
+| T3 | 4,753 | 15,869 | 18,400 |
+| T4 | 1,985 | 6,467 | 9,596 |
+| T5 | 2,341 | 6,808 | 57,689 |
+| T6 | 3,480 | 9,183 | 12,094 |
+| T7 | 2,635 | 7,585 | 10,187 |
+| T8 | 3,009 | 8,796 | 28,374 |
+| T9 | 3,585 | 8,443 | 21,670 |
+| T10 | 4,683 | 10,875 | 27,285 |
+| T11 | 3,973 | 11,022 | 28,405 |
+
+Mediana global 2,667 m e p95 10,029 m. T3 apresenta maior dispersão central;
+a média global esconderia os extremos. Há 225 linhas com alternativas plausíveis,
+16 com candidatos limitados por K, 9 com gap local > 1 s e 4 acima do aviso de
+25 m; as categorias se sobrepõem. Maior gap local: 1.319 ms. Foram auditadas
+30.688 amostras pos, sem exclusões; há 50 gaps > 1 s no conjunto dos streams.
+
+SAI2/T4 e T5 compartilham a linha raw 251 em 33,983 s, com distâncias de 7,471 m
+e 57,689 m. O raw contém coordenadas repetidas e um salto espacial após a âncora
+de 111,63 m em apenas 280 ms. Isso pede revisão do posicionamento, sem concluir que o piloto
+cortou a chicane. RUS7/T11, ANT15/T8 e NOR9/T10 combinam distâncias acima de
+25 m com gaps locais > 1 s. HAM14/T9 tem 21,670 m e gap de 840 ms, abaixo dos
+avisos padrão: `mapped` também exige ler as métricas, não só o status.
+
+### Notebook e convenção de validação
+
+Abra [step_5_1_corner_mapping.ipynb](notebooks/step_5_1_corner_mapping.ipynb)
+com o kernel da `.venv` e execute em ordem. Foi executado com os arquivos reais,
+contendo integridade/hashes, conferência de cada âncora e vizinhas no raw,
+tabelas HAM/LEC, dois mapas completos, zoom T1/T2, ordem de todas as voltas,
+boxplot por curva e inspeção de casos problemáticos. Os outputs relevantes
+ficam incorporados; não há coleta nem segunda implementação do mapeador.
+Foram executadas as 10 células de código, sem erros, com cinco figuras
+inspecionadas. Ruff passou. Os 154 arquivos protegidos existentes no início
+(raw/manifesto, seleções, eventos, cache e notebooks anteriores) conservaram
+hashes e mtimes; durante o notebook, os 137 arquivos raw/processed também ficaram intactos.
+
+A partir desta etapa, **cada nova implementação deve ter notebook próprio de
+validação**, associado à etapa, documentado, reexecutável, usando dados reais e
+incluindo integridade, resultados, limitações e gráficos pertinentes. Não deve
+alterar raw/processed ou substituir a auditoria. A convenção está no AGENTS e
+no contexto; não exige notebooks retroativos nem uma suíte automatizada.
+
+Os resultados permitem iniciar o estudo da Etapa 5.2, com revisão dos casos
+ambíguos/distantes e dos gaps. Não garantem a localização física exata dos
+marcadores nem uma passagem entre as vizinhas. Mínimos de velocidade, ápices,
+limites de curva e associação de eventos não foram implementados nesta etapa.
 
 ## Uso por Python
 
