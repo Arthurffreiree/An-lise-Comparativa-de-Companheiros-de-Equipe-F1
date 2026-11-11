@@ -1,12 +1,14 @@
 """Processamento local de acelerador; entradas e resultados de freio são somente leitura."""
 
 import hashlib
+import inspect
 import json
 import logging
 from collections import Counter, defaultdict
 from dataclasses import asdict
 from datetime import UTC, datetime
 from io import BytesIO
+from pathlib import Path
 
 import pandas as pd
 import pyarrow as pa
@@ -15,6 +17,11 @@ import pyarrow.parquet as pq
 from f1_analysis.config.settings import Settings
 from f1_analysis.processing.qualifying_laps import processed_qualifying_path
 from f1_analysis.processing.telemetry.braking_events import IDENTITY_FIELDS
+from f1_analysis.processing.telemetry.car_quality import (
+    CarQualityParameters,
+    assess_car_quality,
+    mark_event_quality,
+)
 from f1_analysis.processing.telemetry.pipeline import (
     ALGORITHM_VERSION as BRAKING_ALGORITHM_VERSION,
 )
@@ -189,8 +196,10 @@ def process_throttle_events(
     force: bool = False,
     settings: Settings | None = None,
     parameters: ThrottleParameters | None = None,
+    quality_parameters: CarQualityParameters | None = None,
 ) -> dict:
     settings, parameters = settings or Settings(), parameters or ThrottleParameters()
+    quality_parameters = quality_parameters or CarQualityParameters()
     temporal_parameters = Parameters(max_gap_seconds=parameters.max_gap_seconds)
     key = SessionKey(season, round_number, "Q")
     source = processed_qualifying_path(key, settings)
@@ -210,6 +219,10 @@ def process_throttle_events(
         "schema_version": SCHEMA_VERSION,
         "position_schema_version": BRAKING_SCHEMA_VERSION,
         "parameters": asdict(parameters),
+        "car_quality_parameters": asdict(quality_parameters),
+        "car_quality_implementation_sha256": hashlib.sha256(
+            Path(inspect.getfile(assess_car_quality)).read_bytes()
+        ).hexdigest(),
         "selection_sha256": summary["selection_sha256"],
         "selection_path": source.relative_to(settings.project_root).as_posix(),
         "telemetry_inputs": inputs,
@@ -267,6 +280,12 @@ def process_throttle_events(
         try:
             clock = audit["time_reference"]
             events = detect_throttle_events(car, clock, parameters)
+            audit["car_quality"] = assess_car_quality(
+                car, quality_parameters, parameters.max_gap_seconds
+            )
+            audit["quality_marking_issues"] = mark_event_quality(
+                events, car, audit["car_quality"], "throttle"
+            )
             _associate_braking(events, braking, identity, car, clock)
             match_positions(
                 events, pos, clock, audit["position_availability"], temporal_parameters, edges=EDGES
@@ -344,6 +363,11 @@ def process_throttle_events(
         status=status,
         action="written",
         force=force,
+        quality_policy=(
+            "Detecção inalterada; apenas tokens. frozen_car_channels e throttle_above_100 "
+            "excluem o evento de métricas; constant_motion_channels é informativo. "
+            "Borda externa desconhecida inclui a vizinha car adjacente."
+        ),
         event_rows=table.num_rows,
         event_columns=table.num_columns,
         lap_status_counts=dict(statuses),

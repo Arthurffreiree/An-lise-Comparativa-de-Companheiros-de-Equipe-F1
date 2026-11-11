@@ -1,12 +1,14 @@
 """Pipeline local com seleção compartilhada, auditoria por volta e hashes de entrada."""
 
 import hashlib
+import inspect
 import json
 import logging
 from collections import Counter
 from dataclasses import asdict
 from datetime import UTC, datetime
 from io import BytesIO
+from pathlib import Path
 
 import pandas as pd
 import pyarrow as pa
@@ -19,6 +21,11 @@ from f1_analysis.processing.telemetry.braking_events import (
     IDENTITY_FIELDS,
     detect_braking_events,
 )
+from f1_analysis.processing.telemetry.car_quality import (
+    CarQualityParameters,
+    assess_car_quality,
+    mark_event_quality,
+)
 from f1_analysis.processing.telemetry.position_matching import (
     POSITION_FIELDS,
     match_positions,
@@ -30,7 +37,7 @@ from f1_analysis.utils.push_selection import _identity, _identity_keys, load_pus
 from f1_analysis.utils.storage import atomic_target, json_value, read_json, write_json
 
 logger = logging.getLogger(__name__)
-ALGORITHM_VERSION = "2"
+ALGORITHM_VERSION = "3"
 SCHEMA_VERSION = "2"
 EVENT_SCHEMA = pa.schema(
     EVENT_FIELDS + POSITION_FIELDS,
@@ -117,8 +124,10 @@ def process_telemetry_events(
     force: bool = False,
     settings: Settings | None = None,
     parameters: Parameters | None = None,
+    quality_parameters: CarQualityParameters | None = None,
 ) -> dict:
     settings, parameters = settings or Settings(), parameters or Parameters()
+    quality_parameters = quality_parameters or CarQualityParameters()
     key = SessionKey(season, round_number, "Q")
     source = processed_qualifying_path(key, settings)
     folder = settings.data_dir / "processed" / "events" / key.partition / "Q"
@@ -136,6 +145,10 @@ def process_telemetry_events(
         "algorithm_version": ALGORITHM_VERSION,
         "schema_version": SCHEMA_VERSION,
         "parameters": asdict(parameters),
+        "car_quality_parameters": asdict(quality_parameters),
+        "car_quality_implementation_sha256": hashlib.sha256(
+            Path(inspect.getfile(assess_car_quality)).read_bytes()
+        ).hexdigest(),
         "selection_path": source.relative_to(settings.project_root).as_posix(),
         "selection_sha256": summary["selection_sha256"],
         "telemetry_inputs": inputs,
@@ -208,6 +221,12 @@ def process_telemetry_events(
             continue
         clock = audit["time_reference"]
         events = detect_braking_events(car, clock, parameters)
+        audit["car_quality"] = assess_car_quality(
+            car, quality_parameters, parameters.max_gap_seconds
+        )
+        audit["quality_marking_issues"] = mark_event_quality(
+            events, car, audit["car_quality"], "braking"
+        )
         match_positions(events, pos, clock, audit["position_availability"], parameters)
         for event in events:
             event.update(identity)
@@ -264,6 +283,11 @@ def process_telemetry_events(
         status=status,
         action="written",
         force=force,
+        quality_policy=(
+            "Detecção inalterada; apenas tokens. frozen_car_channels e throttle_above_100 "
+            "excluem o evento de métricas; constant_motion_channels é informativo. "
+            "Borda externa desconhecida inclui a vizinha car adjacente."
+        ),
         event_rows=table.num_rows,
         event_columns=table.num_columns,
         laps=audits,

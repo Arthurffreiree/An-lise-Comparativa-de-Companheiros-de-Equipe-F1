@@ -3,9 +3,11 @@
 import argparse
 import logging
 from collections.abc import Sequence
+from dataclasses import asdict
 from pathlib import Path
 
 from f1_analysis.config.settings import Settings
+from f1_analysis.processing.telemetry.car_quality import CarQualityParameters, add_quality_arguments
 from f1_analysis.processing.telemetry.pipeline import process_telemetry_events
 from f1_analysis.processing.telemetry.temporal_validation import Parameters
 from f1_analysis.utils.logging import configure_logging
@@ -31,10 +33,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Compatibilidade com a Etapa 4; sem efeito nas janelas da Etapa 4.1",
     )
     parser.add_argument("--project-root", type=Path)
+    add_quality_arguments(parser)
     args = parser.parse_args(argv)
     if args.season < 1950 or (args.round is not None and args.round < 1):
         parser.error("--season deve ser >= 1950 e --round deve ser positivo")
     try:
+        quality_parameters = CarQualityParameters(
+            **{name: getattr(args, name) for name in asdict(CarQualityParameters())}
+        )
         parameters = Parameters(args.max_gap_seconds, args.position_warning_ms)
     except ValueError as exc:
         parser.error(str(exc))
@@ -52,6 +58,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 force=args.force,
                 settings=settings,
                 parameters=parameters,
+                quality_parameters=quality_parameters,
             )
             failed |= result["status"] != "success"
         except Exception:

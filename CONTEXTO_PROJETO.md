@@ -1,12 +1,189 @@
 # Contexto e histórico resumido — F1 Analysis
 
-Última atualização: 2026-11-10.
+Última atualização: 2026-11-11.
 
 Este arquivo conserva o contexto de trabalho do TCC para retomadas em outra
 conversa. É um resumo de decisões e resultados, não uma transcrição integral
 do chat. O [README](README.md) documenta o uso; o código define o comportamento
 implementado. Confirme o estado dos arquivos antes de tratar números históricos
 como resultados atuais.
+
+## Etapa 5.2 — encerrada em 2026-11-11
+
+Etapa encerrada e commitada com o ajuste fino abaixo, no commit
+`5.2: speed minima + car quality tokens (4.1/4.2)`. O commit anterior,
+`5.2: corner anchors`, contém a 5.1; o nome ficou trocado e não foi reescrito,
+porque já estava publicado. Revisados `processing/speed_minima/{detection,context,pipeline}.py`
+e `notebooks/step_5_2_speed_minima.ipynb`; criados o módulo compartilhado
+`processing/telemetry/car_quality.py` e sua integração nos pipelines/CLIs de
+freio/acelerador. Detecções 4.1/4.2 preservadas: somente EventLimitations muda.
+Algoritmo/schema: freio 3/2, throttle 2/1, mínimos 1/1. CLI/uso no README.
+
+### Ajuste fino após revisão (2026-11-11)
+
+Uma revisão independente da entrega do Codex achou duas lacunas na marcação da
+4.1/4.2 e um problema de leitura na cobertura. Corrigido no mesmo dia.
+
+Mudanças de código:
+- `car_quality.py`: `marking_interval` estende a borda externa desconhecida
+  (início mais cedo/fim mais tarde) até a amostra car vizinha ao fragmento
+  observado, se adjacente (sem gap). Antes, fragmentos censurados pelo throttle 104
+  congelado começavam depois do trecho e escapavam do token (a regra antiga vinha
+  do prompt: "primeira e última amostra observada"). A ligação da 5.2 continua com
+  `event_interval` (fragmento observado).
+- Token novo `throttle_above_100` (exclui de métricas): envelope com throttle >100
+  fora dos trechos invalid. A auditoria persiste `throttle_above_100_samples` e
+  `max_gap_seconds`; constantes `METRIC_EXCLUSION_TOKENS`/`INFORMATIVE_TOKENS`.
+- 5.2: `load_context_source` exige nos recibos da 4.1/4.2 os mesmos parâmetros e o
+  mesmo hash de `car_quality.py`; divergência deixa o contexto stale (`null`).
+  Helper `car_quality_parameters`. `methodology`/`quality_policy` em português.
+- Versões mantidas (freio 3/2, throttle 2/1, mínimos 1/1), pois nada foi publicado;
+  o hash de `car_quality.py` nos fingerprints invalidou as saídas automaticamente.
+
+Persistido em Monza 2026/round13/Q (comparado com backup fora de data):
+- 4.1: 675 eventos; todas as colunas exceto EventLimitations idênticas; tokens só
+  acrescentados. +3 `throttle_above_100`: COL8 ev3 (já congelado), BOR5 ev1
+  (4 amostras freio+104 a 254 km/h no início da volta, 0,68 s, curtas demais para
+  a regra de trechos; origem do salto +91,7) e STR5 ev1 (2 amostras freio+104).
+  Totais: 18 `frozen_car_channels`, 3 `throttle_above_100`.
+- 4.2: 2.356 eventos, idem; +9 `frozen_car_channels` em fragmentos
+  `start:invalid_throttle` logo após o trecho (GAS2/8/14/17, COL2/17, SAI5/8/14),
+  todos incomplete. Total 14 (5 pelo fragmento observado, 9 pela vizinha da borda).
+  Em ALB2 o ciclo de acelerador de Roggia não existe na 4.2 (100 → 104 congelado
+  → 100); essa perda só aparece na cobertura.
+- 5.2: Parquet idêntico (1.279 linhas), contextos available; 8 amostras throttle
+  >100 fora dos trechos (COL8 1, BOR5 4, ALO2 1, STR5 2).
+- Nova execução: skip nas três etapas sem mudar hash/mtime. Round 20 regenerado
+  (vazio, success). 133 arquivos de raw, qualifying_laps e corner_mapping com hash
+  idêntico ao anterior.
+
+Em memória no notebook (sem regra persistida):
+- **Pendência — freio só a pleno acelerador:** 6 frenagens complete com freio
+  ligado apenas a throttle ≥98%, em amostra única e sem desaceleração clara:
+  LEC5 ev1 (4,394 s), VER5 ev6 (45,409 s, acelerando 202→222), SAI8 ev3 (26,517 s),
+  ALO5 ev3 (28,394 s) e ev9 (70,275 s), PIA2 ev7 (68,481 s). Forte suspeita, não
+  prova. O ponto de frenagem deve usar a frenagem principal do complexo (maior
+  queda de velocidade), não o primeiro evento: ALO5 ev3 precede a frenagem real
+  de Roggia (29,434 s) em 1,04 s.
+- **Empate de mínimos:** a busca só para em valor estritamente menor; mínimos
+  iguais separados por pico abaixo do limiar recebem a mesma proeminência, e um
+  quase-empate seria tratado de forma mais restritiva. Único caso: LIN2 em Roggia,
+  113 (31,779 s) → 119 → 113 (32,259 s), proeminência 190 nos dois. A 5.3 deve agrupá-los.
+- **Cobertura refeita:** cada vale entra só na região que contém o início do
+  platô (antes, platôs que atravessavam um anchor eram descartados, ex.: HAM2 e
+  HAM11); heatmap em fração k/N. O vale principal da primeira chicane fica depois
+  do anchor T2 em 59 voltas, antes em 20 e atravessa em 14: as colunas não são
+  curvas, e zeros em T3→T4/T9→T10 são regiões sem frenagem. T4→T5 inalterado.
+
+Regras atuais (substituem a versão inicial da 5.2):
+- Trechos Speed/RPM/nGear idênticos em ≥5 amostras/≥1 s, sem gap >1 s.
+  Invalid exige freio com Speed>0, throttle>100 ou salto implausível na saída;
+  sem evidência, unconfirmed. Pedais não entram na igualdade, XY não entra na regra.
+- Aceleração implícita >35 ou <−100 m/s² entre amostras válidas consecutivas
+  marca salto. Na 5.2, invalid é excluído; salto separa, preservando as duas
+  observações. Unconfirmed permanece com aviso em janelas intersectantes.
+- Bordas exigem vizinha maior; platô único não gera candidato. Vale interno
+  fica incomplete quando a busca chega a defeito e o desnível desse lado é <10.
+  Borda de volta apenas limita a proeminência. Flags identificam lado e motivo.
+- Limiar padrão 10 km/h; classes prominent/weak/null, status complete/incomplete.
+  Sem suspect. Platôs, índices raw e vizinhas observadas permanecem explícitos.
+- Contexto partial por vale: fallback ligado ou evento sem intervalo na volta,
+  mantendo semântica null/[] para fonte ausente/stale. Anchors em trecho invalid
+  recebem anchor_during_frozen_car_data:previous/next/within; 5.1 não foi alterada.
+- 4.1/4.2 usam envelope de marcação fechado (borda externa desconhecida inclui a
+  vizinha car adjacente): frozen_car_channels e throttle_above_100 excluem o evento
+  de métricas; constant_motion_channels é informativo. Não mudam limites,
+  contagens, status, posições ou associações. Parâmetros e hash de qualidade
+  integram fingerprints; a 5.2 exige os mesmos nos recibos de eventos.
+Todos os limiares são operacionais, calibrados inicialmente em Monza 2026,
+configuráveis e a reavaliar por circuito; passar não certifica correção física.
+Sem interpolação, suavização, resampling, Distance ou reconstrução do raw.
+
+Persistido em Monza 2026/round13/Q: 96 push laps, 1.279 candidatos, 550 prominent,
+549 weak, 180 sem classe; 1.068 complete, 211 incomplete. Antes: 1.436 candidatos,
+640/474/322 por classe; 1.101 complete, 321 incomplete, 14 suspect.
+31 internos incomplete por confirmação (nenhum prominent); dois segmentos de
+platô único e 178 bordas sem vale não geram candidato. Contexto partial: 626→68.
+Prominent+complete por volta: 4 em 2 voltas, 5 em 23, 6 em 70 e 7 em 1.
+Brasil/round20 também atualizado: zero linhas, schema tipado.
+
+Auditoria persistida: 19 trechos constantes, 18 invalid e 1 unconfirmed (PIA2,
+3,800–5,160 s, 330 km/h). Os 15 invalid de Roggia: COL2/5/8/11/14/17,
+GAS2/8/14/17, SAI2/5/8/14 e ALB2; outros três na reta (PIA9, dois ALO5).
+Todos os invalid têm freio e throttle>100; 14 também salto na saída.
+SAI2 agora começa em 27,151 s (25 amostras, 6,68 s), abrangendo o trecho antigo
+de 21 amostras/5,44 s que exigia também pedais iguais.
+17 saltos: 14 na saída de trechos inválidos e três fora deles:
+BOR5 0,801→1,001 s, 254→320 (+91,67 m/s²);
+ALO2 65,899→66,059 s, 266→289 (+39,93);
+COL17 31,381→31,821 s, 305→127 (−112,37).
+
+Casos conferidos no raw/Parquet: COL2 118 km/h em 31,661 s permanece
+weak/incomplete, unconfirmed:left:frozen_car_channels. COL17/SAI2/ALO2 ficam
+bordas incomplete sem classe. BOR5 tem salto auditado; PIA2 não perde amostras.
+LEC17: 83 em 11,935 (prom5, weak) e 74 em 13,255 (prom247, prominent);
+HAM14: 80 em 12,013 (prom1, weak) e 71 em 12,973 (prom252, prominent);
+os quatro complete, ligações a eventos inalteradas contra o backup.
+Throttle reaplicado ~51%/29%; em HAM a subida de 1 km/h abrange 360 ms.
+Classe não deve ser interpretada como estilo. Overlap2 de LEC existe no Parquet,
+mas tem zero amostras operacionais >10%; residual 1–2% não prova overlap operacional.
+
+Antes da regeneração, oito Parquets/JSON foram copiados para pasta temporária
+fora de data, sem commit. Regeneração sem force: 4.1→4.2→5.2 invalidada automaticamente.
+Comparação integral: 675 eventos de freio e 2.356 de throttle iguais em todas
+as colunas exceto EventLimitations, schemas iguais e antigos tokens preservados.
+419 overlaps com associação única. Nessa primeira regeneração, frozen_car_channels:
+18 freios (ALB1, ALO2, COL6, GAS4, PIA1, SAI4) e cinco throttle (ALO1, COL2, SAI2);
+o ajuste fino acima elevou o acelerador para 14 e acrescentou 3 throttle_above_100.
+Zero eventos com constant_motion_channels: nenhum envelope intersecta PIA2.
+Por piloto/região, tabelas completas no notebook. Nova execução confirmou skip
+sem mudar hash/mtime. Sem mudanças em raw/cache, qualifying_laps ou corner_mapping.
+
+Conferências somente em memória no notebook, não novas colunas:
+- Nos congelamentos de Roggia, 2–13 repetições XY corroboram o defeito.
+  Anchors T4/T5 podem continuar mapped; não foram corrigidos (pendência 5.1.1).
+- Throttle104 dentro dos trechos: 285/293 (274 Roggia + 11 reta), em vez de ~280.
+- Frenagem principal provisória: maior limite mínimo de duração por volta entre
+  inícios T3/T6. Nos 15 marcados, mínimo 3,24–5,84 s, máximo 3,80–6,48 s.
+  A estimativa 3,2–5,8 era do mínimo, não do máximo. Nos 81 restantes, máximo
+  1,00–3,439 s, mediana 2,60; gaps/fragmentos impedem comparação de desempenho.
+- Cobertura por piloto/região entre anchors: vale complete (na região do início
+  do platô) com freio ligado sem tokens de exclusão. T4→T5: GAS2/6, COL0/6, SAI1/5,
+  ALB0/1. Colunas não são curvas (ver ajuste fino). Denominadores incluem todas as
+  push laps; tabela completa no notebook.
+- Curva Grande: 95/96 voltas, 77 complete e 18 incomplete; proeminência 1–8,
+  mediana 5, Speed 281–305, throttle mínimo válido 99–100 em janela ±1 s.
+  O recorte inclui weak/incomplete, mais amplo que a estimativa 287–301.
+  Sem freio nos 77 complete. Em SAI8 (incomplete), a única amostra de freio
+  (26,517 s) está a 100% de acelerador, sem desaceleração, 0,9 s antes do
+  congelamento: pendência de freio a pleno acelerador, não frenagem confirmada.
+  Não generalizar ausência de freio às 95. Causa indeterminada:
+  carro/pista/energia/aero/telemetria.
+- Histograma interno atual: <8:546, [8;25):10, ≥25:543. Sensibilidade 3/5/10/15/20
+  filtra proeminências persistidas; não recalcula confirmação/status por limiar.
+- Ciclo temporal compatível em 550/550 prominent+complete (100%), também sem
+  eventos com tokens de exclusão. Zero órfãos nessa população. Dos 29 ciclos
+  exploratórios de freio/recuperação sem prominent+complete: 10 invalid, 16 gap e
+  3 toques curtos de freio com acelerador parcial (BEA14 ev8, OCO5 ev3, OCO8 ev4:
+  uma amostra de freio a 49–72%). Os freios da pendência não formam ciclo.
+- Mapas: todos complete (weak visíveis) e só prominent; tabelas de consecutivos.
+  Distâncias XY observadas/10 em metros, não percorridas. Representante de platô
+  usa par observado car/pos mais próximo; sem instante central inventado.
+  Dispersão observada não garante intervalo físico; cobertura ruim/|Δt|>150 ms
+  deixa distância nula. LEC M4→M5: 27,866 m e Δt car 1,320 s, sem mudança.
+
+Validação (após o ajuste fino): Ruff check/format em src, scripts e notebooks.
+Notebook reexecutado offline pelo jupyter_client do venv (nbconvert não está
+instalado): 22 células de código e 16 figuras, sem erro e sem coleta/FastF1/cache,
+rede externa ou escrita em data. A célula final confirmou 141 arquivos raw/processed
+com hash/mtime inalterados durante a execução. Na entrega do Codex, 155
+entradas/arquivos protegidos também haviam sido preservados.
+Sem suíte de testes. A 5.3 não foi iniciada. Sugestão ainda não decidida:
+fazer a 5.1.1 (anchors T4/T5 em voltas com XY congelado) antes da 5.3, porque a
+5.3 é a primeira etapa que agrupa vales por região entre anchors. As pendências
+não são ordens de implementação.
+Futuras comparações entre companheiros devem informar cobertura de voltas e
+regiões utilizáveis por piloto, sem tratar região provisória como complexo final.
 
 ## Estado local: limpeza e novos dados
 

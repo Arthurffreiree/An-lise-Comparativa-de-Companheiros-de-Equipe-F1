@@ -10,6 +10,8 @@ temporal e detecção de eventos de frenagem e acelerador nas amostras originais
 Regiões de curvas, perfis de pilotagem e Machine Learning permanecem etapas futuras.
 A Etapa 5.1 acrescenta âncoras observadas dos marcadores de curvas nas push laps,
 com correspondência ordenada, auditoria e notebook próprio de validação.
+A Etapa 5.2 acrescenta mínimos locais de Speed, proeminência e contexto de eventos,
+com diagnóstico espacial no notebook, sem definir regiões de curva.
 
 Para retomar o desenvolvimento em outra conversa do Codex, consulte
 [CONTEXTO_PROJETO.md](CONTEXTO_PROJETO.md), com decisões, histórico resumido e
@@ -946,7 +948,7 @@ PositionMatchStatus e PositionTimeDeltaMs não fazem parte do novo schema.
 | `LapNumber`, `QualifyingSegment` | Volta e segmento da seleção processed vigente |
 | `EventNumber` | Número do episódio dentro da volta; não identifica curva |
 | `TimeReference` | Relógio validado: SessionTime ou fallback Time |
-| `EventStatus`, `EventLimitations` | Completude e motivos de censura existentes, preservados |
+| `EventStatus`, `EventLimitations` | Completude e motivos de censura existentes, preservados; tokens de qualidade car acrescentados ao final (ver Etapa 5.2) |
 | `FirstObservedBrakeCarRawRowIndex` | Índice raw do primeiro True observado |
 | `LastObservedBrakeCarRawRowIndex` | Índice raw do último True observado |
 | `BrakeStartEarliestSessionTimeSeconds`, `BrakeStartEarliestLapTimeSeconds` | Último False antes do acionamento, nos dois relógios |
@@ -1040,8 +1042,10 @@ hash da saída conferir com o JSON. Qualquer mudança regenera automaticamente.
 `--force` sempre regenera. Cada escrita é atômica; o JSON é gravado depois do
 Parquet e identifica seu hash, permitindo detectar uma execução interrompida.
 Ao mudar a metodologia em código, atualize `ALGORITHM_VERSION`.
-Na Etapa 4.1, `ALGORITHM_VERSION=2` e `SCHEMA_VERSION=2` invalidam automaticamente
+Na Etapa 4.1, `ALGORITHM_VERSION=2` e `SCHEMA_VERSION=2` invalidaram automaticamente
 a saída antiga de 73 colunas. A versão de schema também fica nos metadados Arrow.
+Desde a marcação de qualidade car (2026-11-11), o freio usa `ALGORITHM_VERSION=3`
+com schema 2: a detecção é idêntica e só `EventLimitations` recebe tokens.
 Use um processo por sessão/raiz; não há lock para escritores concorrentes.
 
 `success` indica ausência de limitações registradas; `partial` preserva resultados
@@ -1292,9 +1296,9 @@ Cada sessão mantém estes arquivos, sem divisão por piloto ou tipo de evento:
 
 ```text
 data/processed/events/season=YYYY/round=RR/Q/
-    braking_events.parquet       # Etapa 4.1, preservado
-    processing.json              # proveniência de freio, preservada
-    throttle_events.parquet      # Etapa 4.2, schema e algoritmo 1
+    braking_events.parquet       # Etapa 4.1, schema 2, algoritmo 3 (detecção preservada)
+    processing.json              # proveniência de freio
+    throttle_events.parquet      # Etapa 4.2, schema 1, algoritmo 2
     throttle_processing.json     # proveniência e auditoria próprias
 ```
 
@@ -1751,6 +1755,163 @@ Os resultados permitem iniciar o estudo da Etapa 5.2, com revisão dos casos
 ambíguos/distantes e dos gaps. Não garantem a localização física exata dos
 marcadores nem uma passagem entre as vizinhas. Mínimos de velocidade, ápices,
 limites de curva e associação de eventos não foram implementados nesta etapa.
+
+## Etapa 5.2 — mínimos locais de velocidade
+
+Regeneração local, na ordem dos contextos; mudanças de implementação, versões,
+entradas e parâmetros invalidam o skip automaticamente, sem precisar de force:
+
+```powershell
+python scripts/process_telemetry_events.py --season 2026 --round 13
+python scripts/process_throttle_events.py --season 2026 --round 13
+python scripts/process_speed_minima.py --season 2026 --round 13
+```
+
+A 5.2 também aceita `--all` e `--force`. Consome apenas push laps locais, grava
+`data/processed/speed_minima/season=YYYY/round=RR/Q/speed_minima.parquet`
+e `processing.json` (algoritmo/schema 1). Não altera raw, seleção ou anchors.
+
+Qualidade compartilhada em `processing/telemetry/car_quality.py`:
+
+- Speed/RPM/nGear constantes em ≥5 amostras e ≥1 s, sem gap >1 s:
+  `invalid` somente com freio em velocidade positiva, throttle >100 ou salto
+  implausível na saída. Sem evidência, `unconfirmed`; repetição sozinha não prova
+  defeito. Pedais não participam da igualdade; XY não participa da regra.
+- Aceleração implícita entre amostras consecutivas válidas:
+  `(ΔSpeed/3,6)/ΔSessionTime`. Valores >35 ou <−100 m/s² marcam saltos.
+- Throttle >100 é inválido por definição. Amostras assim fora dos trechos invalid
+  (defeitos curtos demais para a regra de trechos) ficam na auditoria
+  `throttle_above_100_samples`.
+- Na 5.2, trechos inválidos são excluídos da detecção e separam segmentos
+  (`frozen_car_channels`). Saltos separam com `implausible_speed_step`,
+  preservando ambas as amostras. Trechos unconfirmed são mantidos; janelas que
+  os intersectam recebem `constant_motion_channels`, sem alterar status.
+
+**Etapas 4.1/4.2: detecção idêntica; acrescentada marcação de qualidade.**
+Somente `EventLimitations` muda, com tokens separados por ponto e vírgula e
+acrescentados ao final. O envelope de marcação usa os limites conhecidos do evento;
+quando a borda externa (início mais cedo ou fim mais tarde) é desconhecida, inclui
+a amostra car vizinha ao fragmento observado, se não houver gap. Assim, um evento
+censurado pelo próprio defeito (ex.: throttle 104 congelado antes do primeiro valor
+válido) também é marcado. A ligação temporal da 5.2 continua usando só o envelope
+observado.
+
+| Token | Quando | Uso |
+| --- | --- | --- |
+| `frozen_car_channels` | envelope intersecta trecho invalid | **excluir o evento de métricas** |
+| `throttle_above_100` | envelope contém throttle >100 fora dos trechos invalid | **excluir o evento de métricas** |
+| `constant_motion_channels` | envelope intersecta trecho unconfirmed | informativo |
+
+Identidades, contagens, limites, durações, status, posições e associações
+permanecem iguais. Versões atuais: freio algoritmo 3/schema 2; acelerador
+algoritmo 2/schema 1. Parâmetros e hash de `car_quality.py` entram nos
+fingerprints. A 5.2 só usa eventos como contexto se os recibos da 4.1/4.2 tiverem
+os mesmos parâmetros e o mesmo hash de qualidade car; divergência torna aquele
+contexto stale (`null`), sem impedir os vales.
+
+O detector usa apenas Speed original e SessionTime validado. Gaps >1 s,
+velocidade inválida e timestamps ausentes também separam segmentos; relógio car
+duplicado/invertido impede detecção com auditoria. Um platô interno exige ambas
+as vizinhas maiores; na borda, exige a única vizinha maior. Segmento de um único
+platô não gera candidato. Proeminência usa os máximos laterais até Speed
+estritamente menor ou borda, conservando os três valores e limites de busca.
+
+Padrão **10 km/h**: prominent ≥10, weak abaixo disso, null nas bordas.
+`MinimumStatus`: somente complete/incomplete. Bordas são incomplete; vale interno
+também fica incomplete quando um lado termina em defeito e sua proeminência
+lateral não alcança o limiar (`unconfirmed:lado:motivo`). Início/fim da volta
+não impõem essa censura. `prominence_bounded:lado:motivo` distingue lap_edge,
+data_gap, frozen_car_channels, implausible_speed_step, invalid_speed e missing_timestamp.
+
+Platôs preservam todos os índices/tempos; janelas usam vizinhas car reais e o
+matcher espacial compartilhado. Sem interpolação, suavização, resampling ou Distance.
+`PositionLimitations` recebe `repeated_coordinates` quando duas posições
+consecutivas da janela repetem X e Y; as posições continuam persistidas, mas o
+notebook não as usa para distâncias diagnósticas.
+Eventos/anchors são contexto: freio/redução usam [início da janela −3 s; fim do
+platô]; recuperação, [início da janela; fim do platô +3 s]; overlap/coasting, a
+janela. Todos os IDs compatíveis são preservados. `[]` significa ausência observada;
+`null`, contexto indisponível/stale. `partial` é atribuído por vale quando há
+fallback de evento ligado ou eventos sem intervalo determinável na volta;
+indisponibilidade de fontes mantém a semântica anterior.
+Anchors anteriores/posteriores são estritos; os internos têm lista própria.
+Anchor em trecho inválido recebe `anchor_during_frozen_car_data:previous|next|within`
+no contexto, sem corrigir a 5.1.
+
+CLI da 5.2: `--project-root`, `--min-prominence-kmh` (10), `--max-gap-seconds` (1),
+`--context-lookback-seconds` (3), `--context-lookahead-seconds` (3).
+Nas três etapas, qualidade configurável por `--freeze-min-samples` (5),
+`--freeze-min-seconds` (1), `--max-valid-speed-kmh` (400),
+`--max-plausible-acceleration-ms2` (35), `--max-plausible-deceleration-ms2` (100).
+**Todos os limiares são critérios operacionais calibrados inicialmente em
+Monza 2026, configuráveis e a reavaliar por circuito; não são limites físicos
+universais nem certificação da qualidade.**
+
+Verificado em 2026-11-11: 96 voltas, **1.279 candidatos: 550 prominent, 549 weak,
+180 sem classe; 1.068 complete e 211 incomplete**. Há 31 internos incomplete,
+nenhum prominent. Por volta, prominent+complete: 4 em 2 voltas, 5 em 23,
+6 em 70 e 7 em 1. O round 20 tem saída vazia tipada (zero push laps).
+19 trechos: 18 invalid, 1 unconfirmed (PIA2); 17 saltos, três fora dos trechos
+inválidos (BOR5, ALO2, COL17); 8 amostras de throttle >100 fora dos trechos.
+Freio: 675 eventos, 18 com `frozen_car_channels` e 3 com `throttle_above_100`
+(COL8, também congelado; BOR5 no início da volta; STR5). Acelerador: 2.356 eventos,
+14 com `frozen_car_channels`, dos quais 9 são fragmentos censurados pelo trecho
+(GAS 4, COL 2, SAI 3), marcados pela vizinha da borda. Os 419 overlaps mantêm
+associação única à frenagem.
+
+**Defeito conhecido:** 15 congelamentos de Alpine/Williams em Roggia. Os anchors
+T4/T5 da 5.1 ainda podem estar mapped nesses trechos; auditoria/correção espacial
+permanece pendente para 5.1.1. Não comparar pilotos sem informar cobertura útil.
+
+**Pendências conhecidas (sem regra persistida):**
+
+- Freio ligado só com acelerador ≥98%, em amostra isolada e sem desaceleração
+  clara: 6 frenagens complete em Monza (LEC5, VER5, SAI8, PIA2 e duas em ALO5)
+  seguem sem token. São forte suspeita de defeito, não prova. A métrica de ponto
+  de frenagem deve usar a frenagem principal de cada complexo (maior queda de
+  velocidade), não o primeiro evento; em ALO5 a amostra isolada precede a
+  frenagem real de Roggia em ~1 s.
+- Mínimos iguais separados por pico menor que o limiar recebem a mesma
+  proeminência, porque a busca só para em valor estritamente menor; um
+  quase-empate seria tratado de forma mais restritiva. Único caso em Monza: LIN2
+  em Roggia, 113 → 119 → 113, proeminência 190 nos dois. A 5.3 deve agrupá-los.
+- A cobertura por região entre anchors não mede cobertura por curva (ver abaixo);
+  deve ser refeita por complexo na 5.3.
+
+O [notebook 5.2](notebooks/step_5_2_speed_minima.ipynb) é offline, somente leitura:
+audita raw/Parquets, mostra defeitos, eventos marcados por piloto/região e por rota
+de marcação, a pendência de freio a pleno acelerador, cobertura entre anchors
+consecutivos, quantis dos saltos, sensibilidade 3/5/10/15/20, LEC17/HAM14,
+validação cruzada e o empate LIN2. Também confere que 4.1, 4.2 e 5.2 usam o mesmo
+hash/parâmetros de qualidade car. Em memória, os 550 prominent+complete têm ciclo
+temporal compatível, também sem eventos com tokens de exclusão; 29 ciclos
+exploratórios sem esse vale são agrupados em 10 com trecho inválido, 16 com gap e
+três toques curtos de freio com acelerador parcial (BEA14, OCO5, OCO8). Isso não
+define curvas.
+
+Cobertura (em memória): cada vale complete entra só na região que contém o início
+do platô, e o heatmap mostra a fração k/N das push laps. As colunas **não são
+curvas**: o vale principal da primeira chicane fica depois do anchor T2 em 59
+voltas, antes dele em 20 e atravessa o anchor em 14, dividindo a mesma curva entre
+T1→T2 e T2→T3. Zeros em T3→T4 e T9→T10 são regiões sem frenagem. O sinal de perda
+por defeito é T4→T5: GAS 2/6, COL 0/6, SAI 1/5, ALB 0/1.
+
+Curva Grande: queda pequena em 95/96 voltas, proeminência 1–8 (mediana 5),
+throttle válido 99–100%; 77 complete sem freio na janela expandida, 18 incomplete.
+A única janela com freio é SAI8: uma amostra isolada a 100% de acelerador, sem
+desaceleração, 0,9 s antes do congelamento (pendência acima). Causa
+indeterminada; não caracteriza estilo.
+LEC17/HAM14 mantêm dois vales complete na primeira chicane: primeiro weak,
+segundo prominent. A diferença de classe não descreve estilo. O residual de
+LEC17 não equivale a overlap operacional, mesmo com evento efetivamente persistido.
+
+Mapas mostram todos os complete (weak identificados) e só prominent. Distâncias
+são diagnósticas entre XY observados, divididos por 10 para metros, sem ampliar
+schema. Platôs não ganham instante fictício; dispersões não são limites físicos.
+Censura, cobertura insuficiente ou |Δcar–pos| >150 ms deixam distância nula.
+Distância percorrida não é calculada. Notebook executado e figuras inspecionadas.
+Futuras comparações entre companheiros devem reportar voltas/regiões utilizáveis
+por piloto. Regiões são provisórias; a Etapa 5.3 não foi iniciada.
 
 ## Uso por Python
 

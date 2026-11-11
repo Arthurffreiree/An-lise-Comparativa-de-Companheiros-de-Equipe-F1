@@ -11,7 +11,7 @@ from f1_analysis.processing.telemetry.braking_events import IDENTITY_FIELDS
 from f1_analysis.processing.telemetry.position_matching import position_fields
 from f1_analysis.processing.telemetry.temporal_validation import CLOCK_EPSILON_SECONDS, seconds
 
-ALGORITHM_VERSION = "1"
+ALGORITHM_VERSION = "2"
 SCHEMA_VERSION = "1"
 EDGES = ("EventStart", "EventEnd")
 EVENT_TYPES = ("throttle_reduction", "throttle_recovery", "brake_throttle_overlap", "coasting")
