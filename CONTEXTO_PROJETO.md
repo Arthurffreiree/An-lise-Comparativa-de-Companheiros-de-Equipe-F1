@@ -8,6 +8,127 @@ do chat. O [README](README.md) documenta o uso; o código define o comportamento
 implementado. Confirme o estado dos arquivos antes de tratar números históricos
 como resultados atuais.
 
+## Generalização da 5.3A — Suzuka e Austin (2026-11-12)
+
+Pedido: executar o pipeline atual em Austin e Suzuka **sem alterar thresholds**,
+avaliar plausibilidade dos complexos, fronteiras ambíguas e problemas realmente
+bloqueantes, sem exigir resultado perfeito, e visualizar no traçado os complexos
+e as curvas isoladas. Nenhum código, parâmetro, limiar ou schema do pipeline foi
+alterado.
+
+Execução com as CLIs existentes, como na Austrália: collect_data (Q, `--round`) →
+process_qualifying → collect_push_telemetry → complemento do circuito
+(`collect_circuit(load_session(2026, R, "Q", telemetry=True))` + `collect_event`,
+com a sessão em cache) → 4.1 → 4.2 → 5.1 → 5.2 → 5.3A, nos rounds 3 (Suzuka,
+Japanese GP, 2026-03-28) e 18 (Austin, United States GP). Calendário FastF1 3.9.2:
+Austrália 1, Suzuka 3, Monza 13, Austin 18, São Paulo 20.
+
+A primeira tentativa de coleta foi bloqueada pelo CloudFront do live timing
+(`403 Request blocked` antes da autenticação), com a VPN do usuário ligada:
+- o token F1 TV estava válido;
+- o FastF1 3.9.2 é a versão mais recente;
+- o espelho do FastF1 não tem 2026 (o mesmo sintoma aparece na issue #988 do FastF1);
+- o FastF1 só registra `Failed to load ...`.
+
+Ficaram quatro tentativas `partial`/`failed` no manifesto, sem arquivos. Com a VPN
+desligada, a coleta funcionou.
+
+Persistido em season=2026/round=3 e round=18:
+- **Suzuka:**
+  - voltas: 324 raw, 126 válidas, 107 push laps de 22 pilotos; segmentos Q1/Q2/Q3
+    com 164/101/59 voltas;
+  - DRY inferido pelos compostos;
+  - 107 telemetrias com car e pos; 18 marcadores com Distance após o complemento;
+  - eventos: 1.064 frenagens (998 complete/66 incomplete) e 3.810 de acelerador;
+    4.1/4.2 `partial`;
+  - anchors: 1.579 mapped/347 ambiguous/0 unmapped; mínimos: 718 prominent/435
+    weak/412 sem classe;
+  - 5.3A `success`: 928 episódios (678 elegíveis, 258 sem marcador); associações
+    1.114 associated/294 sem intervenção/518 insuficientes/0 ambíguas.
+- **Austin:**
+  - voltas: 280 raw, 94 válidas, 84 push laps de 22 pilotos; DRY;
+  - 84 telemetrias; 20 marcadores;
+  - eventos: 878 frenagens (865/13) e 3.365 de acelerador;
+  - anchors: 1.361/319/0; mínimos: 724/511/162;
+  - 5.3A: 884 episódios (849 elegíveis, 43 sem marcador); associações
+    1.103/505/71/1.
+- **Grupos de Suzuka:** T1/T2\*, T3–T7, T8/T9, T10/T11, T13/T14, T16/T17\*;
+  passagens T12, T15, T18.
+  - Nenhuma fronteira estrutural ambígua; de 14 a 22 pilotos elegíveis.
+  - T3 (14 de 22 pilotos) e T10 (12 de 22) são intermitentes.
+- **Grupos de Austin:** T1\*, T5/T6\*, T7/T8/T9\*, T11, T12, T13/T14, T15, T17, T19,
+  T20\*; passagens T2, T3, T4, T10, T16, T18.
+  - T6→T7 `ambiguous`: 14 join/8 separate, pleno mediano 0,66 s.
+  - T17 é intermitente (9 de 22 pilotos) e forma grupo próprio; as pontes T15→T17 e
+    T17→T19 têm 12 pilotos elegíveis.
+  - (\* = provisório: fechamento da volta não avaliado ou, em T5–T9, a T6→T7.)
+- **Qualidade (recibos 4.1):**
+  - Suzuka tem 198 trechos car `invalid` em 68 de 107 voltas, de 21 dos 22 pilotos
+    (HAM sem nenhum). São 828 s no total, com máximo de 71 s em OCO11
+    (Speed 322/RPM 11229/nGear 8 constantes, Throttle 100↔104, freio).
+  - Evidências: brake_at_constant_speed 196, throttle_above_100 194.
+  - Os outros circuitos têm muito menos: Austin 4 trechos em 2 voltas, Monza 18 em
+    17, Austrália 1.
+  - Ficam com dado insuficiente 26,9% das associações e 37,2% das decisões por volta
+    de Suzuka, contra 4,2% e 7,7% em Austin, 7,0% e 12,2% em Monza e 6,0% e 10,5%
+    na Austrália.
+  - Dos 258 episódios sem marcador em Suzuka, 250 são inelegíveis, 173 têm
+    frozen_car_channels e 119 começam dentro de um trecho invalid.
+
+Conferências desta tarefa, não persistidas em data (scripts e saídas temporários):
+- **Recontagem independente fora do pacote:** 1.074 intervalos de pleno, decisões por
+  volta, votos, estados e grupos dos dois rounds iguais aos persistidos. Nenhum
+  episódio tem pleno interno ≥0,75 s.
+  - O teste "pleno ≥0,75 s entre anchors no mesmo episódio" acusou 8 voltas de
+    Suzuka T6→T7.
+  - A causa é o fallback por mínimo: em 16 voltas, a T7 se associa ao episódio da T6
+    pelo mínimo de velocidade, com o anchor 0,5–1,5 s depois do retorno ao pleno.
+  - Não há pleno sustentado antes do retorno (BOR16 tem uma amostra isolada de 96%).
+  - O join segue a definição do método e não é defeito; a T6→T7 tem 19 de 22 votos join.
+- **5.1:** sem confusão no cruzamento de Suzuka (T10 15% e T15 6% de anchors
+  ambiguous). Os maiores índices são de curvas lentas: hairpin de Suzuka 50%, T11
+  de Austin 44%, T13 da Austrália 38%.
+- **Reexecução sem force:** skip em coleta, seleção, telemetria e processadores, sem
+  carregar o FastF1; 4.1/4.2 retornam 1 pelo status `partial` persistido.
+- **Snapshot:** dos 349 arquivos anteriores (data, src, scripts, notebooks), só
+  `data/raw/manifest.json` mudou. Há 227 arquivos novos, todos dos rounds 3/18, mais
+  o notebook.
+
+Somente no notebook `notebooks/step_5_3a_generalization_austin_suzuka.ipynb`:
+- **Sensibilidade de 0,25 a 1,50 s**, com aggregate_votes e form_complexes do pacote
+  sobre as observações persistidas:
+  - Suzuka é estável de 0,5 a 1,5 s; em 0,25 s a T4→T5 fica ambiguous.
+  - Austin T6→T7: separate em 0,25 s, ambiguous em 0,5/0,75 s e join a partir de
+    1,0 s (T5–T9 formam um complexo).
+  - Austin T14→T15: join a partir de 1,25 s (T13/T14/T15).
+  - Austin T12→T13: ambiguous em 1,5 s.
+- **Mapas** de Suzuka, Austin, Monza e Austrália: complexos em azul, curvas isoladas
+  em laranja e passagens em losango cinza. As zonas são os episódios de uma volta de
+  referência sem conflito com o consenso; o tracejado marca grupo provisório e o
+  marcador meio preenchido, intervenção intermitente.
+- **Mapa de onde ocorrem os congelamentos em Suzuka.**
+- **Execução:** 9 células de código e 6 figuras inspecionadas, sem erros. O notebook
+  verifica hashes e schemas, reproduz votos, consenso e grupos dos quatro circuitos e
+  preservou os 499 arquivos raw/processed. Ruff check/format aprovados.
+
+Plausibilidade: Suzuka acompanha o traçado (primeira curva dupla, S-curves +
+Dunlop, Degner, dobra + hairpin, Spoon, Casio; 200R/130R/última curva como
+passagens em Q). Austin também: esses iniciais sem intervenção pela maioria, T5–T9
+dividido por fronteira perto do limiar, T13/T14 em complexo, hairpin/T12/T15/T19/T20
+isoladas.
+
+Bloqueios reais: nenhum. Limitações:
+- congelamento car em Suzuka (fonte);
+- T6→T7 de Austin e dependência do limiar;
+- associação da T7 de Suzuka pelo fallback;
+- extremidades provisórias;
+- Distance exige o complemento manual após a coleta sem telemetria;
+- DRY inferido.
+
+Pendências (não são ordens): avaliar se a coleta deve completar Distance sem o
+passo manual; as pendências de baixa prioridade da 5.3A continuam. A 5.3B não foi
+iniciada. README atualizado; sem commit.
+
 ## Etapa 5.3A — concluída e revisada (2026-11-12)
 
 Identificação de complexos operacionais por consenso em
@@ -151,8 +272,8 @@ versão (parameters.py, analysis.py e b"1" em observation_schema.py); retirar o
 caminho absoluto do fingerprint de fontes ausentes; candidate_pool_limited e o
 teste de entorno ±0,5 s continuam bloqueando anchors de forma conservadora.
 README atualizado. Implementação do Codex e correções da revisão versionadas
-juntas no commit `5.3A: corner complexes + review fixes`. Próxima atividade:
-generalização em Austin/COTA e Suzuka, antes da 5.3B. Não foram implementadas
+juntas no commit `5.3A: corner complexes + review fixes`. A generalização em
+Suzuka e Austin foi feita depois (seção acima). Não foram implementadas
 delimitação física ou tipologia.
 
 ## Organização dos notebooks (2026-11-11)

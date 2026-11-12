@@ -101,6 +101,13 @@ O comando nativo `python -m fastf1 auth f1tv --status` consulta o token armazena
 o carregamento de `.env.local` pertence aos scripts deste projeto. Processamento
 e notebooks consomem os arquivos locais e não precisam autenticar.
 
+Se a coleta registrar apenas `Failed to load session info data!` (e os demais
+`Failed to load ...`) com token válido, confira VPN ou proxy. O servidor de live
+timing da F1 pode bloquear o IP de saída com `403 Request blocked` do CloudFront
+antes da autenticação; o FastF1 não mostra esse código. Em 2026-11-12 isso ocorreu
+com VPN ligada, e a coleta funcionou ao desligá-la. As tentativas falhas ficam no
+manifesto como `partial`/`failed`, sem arquivos de sessão.
+
 ## Execução
 
 Os exemplos abaixo são comandos de uma linha válidos na raiz do projeto.
@@ -158,6 +165,7 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 ├── logs/                           # criado automaticamente, ignorado pelo Git
 ├── notebooks/
 │   ├── step_5_3a_corner_complexes.ipynb  # comparação entre circuitos
+│   ├── step_5_3a_generalization_austin_suzuka.ipynb  # generalização e mapas
 │   ├── australia_2026/
 │   │   ├── australia_2026_collection_selection.ipynb
 │   │   ├── australia_2026_step_4_events.ipynb
@@ -2313,9 +2321,181 @@ byte. Ruff aprovado.
 
 A identificação ainda depende da cobertura, da associação temporal e dos limiares
 operacionais. A auditoria espacial completa 5.1.1 permanece pendente; coordenadas
-não são corrigidas. A próxima validação de generalização é Austin/COTA e Suzuka,
-sem regras próprias para esses circuitos. A 5.3B, tipologia geométrica, features,
-comparações de estilo e Machine Learning não são implementados nesta etapa.
+não são corrigidas. A generalização em Suzuka e Austin/COTA, sem regras próprias
+para esses circuitos, está na seção seguinte. A 5.3B, tipologia geométrica,
+features, comparações de estilo e Machine Learning não são implementados nesta etapa.
+
+## Generalização da 5.3A — Suzuka e Austin
+
+Em 2026-11-12 o fluxo existente foi executado em Suzuka (round 3, Japanese Grand
+Prix) e Austin/COTA (round 18, United States Grand Prix), **sem alterar código,
+parâmetros, limiares ou schemas**:
+
+```powershell
+python scripts/collect_data.py --season 2026 --round 3 --session Q
+python scripts/process_qualifying.py --season 2026 --round 3
+python scripts/collect_push_telemetry.py --season 2026 --round 3
+python scripts/process_telemetry_events.py --season 2026 --round 3
+python scripts/process_throttle_events.py --season 2026 --round 3
+python scripts/map_corner_anchors.py --season 2026 --round 3
+python scripts/process_speed_minima.py --season 2026 --round 3
+python scripts/process_corner_complexes.py --season 2026 --round 3
+```
+
+Os mesmos comandos foram usados com `--round 18`. Como na Austrália, a coleta sem
+telemetria deixou os marcadores sem Distance; depois da telemetria seletiva, o
+circuito foi completado com `collect_circuit(load_session(2026, R, "Q",
+telemetry=True))` e `collect_event(2026, R, "Q")`, usando o cache da sessão.
+As CLIs 4.1/4.2 retornaram 1 por status `partial` de qualidade, sem erro de
+processamento por volta; 5.1, 5.2 e 5.3A terminaram `success`. Uma nova execução
+fez skip em todas as etapas, sem carregar o FastF1.
+
+| Produto persistido | Suzuka (round 3) | Austin (round 18) |
+| --- | --- | --- |
+| Voltas raw / válidas | 324 / 126 | 280 / 94 |
+| Push laps / pilotos | 107 / 22 | 84 / 22 |
+| Telemetrias com car e pos | 107/107 | 84/84 |
+| Marcadores (Distance completo) | 18 | 20 |
+| Frenagens complete/incomplete | 998/66 | 865/13 |
+| Eventos de acelerador | 3.810 | 3.365 |
+| Anchors mapped/ambiguous/unmapped | 1.579/347/0 | 1.361/319/0 |
+| Mínimos prominent/weak/sem classe | 718/435/412 | 724/511/162 |
+| Episódios 5.3A (elegíveis) / sem marcador | 928 (678) / 258 | 884 (849) / 43 |
+| Associações associated/sem intervenção/insuficientes/ambíguas | 1.114/294/518/0 | 1.103/505/71/1 |
+
+A condição seca foi inferida pelos compostos, sem dado de chuva, nos dois rounds.
+Os quadros seguem o formato da seção anterior; a mediana é a das durações
+elegíveis por piloto, usada no voto.
+
+**Suzuka**
+
+| Fronteira | Tipo / papel | J/S | Elegíveis | Separação | Pleno mediano (s) | Estado |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| T1→T2 | adjacent / estrutural | 21/0 | 21 | 0.00% | 0.000 | join |
+| T2→T3 | adjacent / estrutural | 0/15 | 15 | 100.00% | 2.240 | separate |
+| T3→T4 | adjacent / estrutural | 18/0 | 18 | 0.00% | 0.000 | join |
+| T4→T5 | adjacent / estrutural | 22/0 | 22 | 0.00% | 0.000 | join |
+| T5→T6 | adjacent / estrutural | 21/1 | 22 | 4.55% | 0.000 | join |
+| T6→T7 | adjacent / estrutural | 19/3 | 22 | 13.64% | 0.000 | join |
+| T7→T8 | adjacent / estrutural | 0/22 | 22 | 100.00% | 5.350 | separate |
+| T8→T9 | adjacent / estrutural | 21/1 | 22 | 4.55% | 0.000 | join |
+| T9→T10 | adjacent / estrutural | 0/14 | 14 | 100.00% | 3.570 | separate |
+| T10→T11 | adjacent / estrutural | 14/0 | 14 | 0.00% | 0.000 | join |
+| T11→T12 | adjacent / diagnóstico | 0/0 | 0 | — | — | insufficient_support |
+| T12→T13 | adjacent / diagnóstico | 0/0 | 0 | — | — | insufficient_support |
+| T13→T14 | adjacent / estrutural | 22/0 | 22 | 0.00% | 0.000 | join |
+| T14→T15 | adjacent / diagnóstico | 0/0 | 0 | — | — | insufficient_support |
+| T15→T16 | adjacent / diagnóstico | 0/0 | 0 | — | — | insufficient_support |
+| T16→T17 | adjacent / estrutural | 22/0 | 22 | 0.00% | 0.000 | join |
+| T17→T18 | adjacent / diagnóstico | 2/0 | 2 | 0.00% | 0.000 | insufficient_support |
+| T11→T13 | bridge / estrutural | 0/22 | 22 | 100.00% | 9.710 | separate |
+| T14→T16 | bridge / estrutural | 0/22 | 22 | 100.00% | 13.539 | separate |
+| T18→T1 | wrap / diagnóstico | 0/0 | 0 | — | — | not_evaluated |
+
+**Austin**
+
+| Fronteira | Tipo / papel | J/S | Elegíveis | Separação | Pleno mediano (s) | Estado |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| T1→T2 | adjacent / diagnóstico | 0/0 | 0 | — | — | insufficient_support |
+| T2→T3 | adjacent / diagnóstico | 0/0 | 0 | — | — | insufficient_support |
+| T3→T4 | adjacent / diagnóstico | 0/0 | 0 | — | — | insufficient_support |
+| T4→T5 | adjacent / diagnóstico | 10/0 | 10 | 0.00% | 0.000 | join |
+| T5→T6 | adjacent / estrutural | 20/1 | 21 | 4.76% | 0.000 | join |
+| T6→T7 | adjacent / estrutural | 14/8 | 22 | 36.36% | 0.660 | ambiguous |
+| T7→T8 | adjacent / estrutural | 21/0 | 21 | 0.00% | 0.000 | join |
+| T8→T9 | adjacent / estrutural | 22/0 | 22 | 0.00% | 0.000 | join |
+| T9→T10 | adjacent / diagnóstico | 0/0 | 0 | — | — | insufficient_support |
+| T10→T11 | adjacent / diagnóstico | 0/0 | 0 | — | — | insufficient_support |
+| T11→T12 | adjacent / estrutural | 0/22 | 22 | 100.00% | 11.670 | separate |
+| T12→T13 | adjacent / estrutural | 0/22 | 22 | 100.00% | 1.470 | separate |
+| T13→T14 | adjacent / estrutural | 22/0 | 22 | 0.00% | 0.000 | join |
+| T14→T15 | adjacent / estrutural | 2/20 | 22 | 90.91% | 1.090 | separate |
+| T15→T16 | adjacent / diagnóstico | 0/5 | 5 | 100.00% | 2.080 | separate |
+| T16→T17 | adjacent / diagnóstico | 6/0 | 6 | 0.00% | 0.000 | join |
+| T17→T18 | adjacent / diagnóstico | 3/0 | 3 | 0.00% | 0.000 | join |
+| T18→T19 | adjacent / diagnóstico | 1/2 | 3 | 66.67% | 2.080 | ambiguous |
+| T19→T20 | adjacent / estrutural | 0/22 | 22 | 100.00% | 2.000 | separate |
+| T1→T5 | bridge / estrutural | 0/21 | 21 | 100.00% | 7.600 | separate |
+| T9→T11 | bridge / estrutural | 0/22 | 22 | 100.00% | 5.821 | separate |
+| T15→T17 | bridge / estrutural | 0/12 | 12 | 100.00% | 2.559 | separate |
+| T17→T19 | bridge / estrutural | 0/12 | 12 | 100.00% | 3.761 | separate |
+| T20→T1 | wrap / diagnóstico | 0/0 | 0 | — | — | not_evaluated |
+
+| Circuito | Complexos | Curvas isoladas | Passagens |
+| --- | --- | --- | --- |
+| Suzuka | T1/T2\*, T3–T7, T8/T9, T10/T11, T13/T14, T16/T17\* | — | T12, T15, T18 |
+| Austin | T5/T6\*, T7/T8/T9\*, T13/T14 | T1\*, T11, T12, T15, T17, T19, T20\* | T2, T3, T4, T10, T16, T18 |
+
+Asterisco indica grupo provisório. Os grupos das extremidades são provisórios
+porque o fechamento da volta não é avaliado. Em Austin, T5/T6 e T7/T8/T9 também
+são provisórios, porque a fronteira T6→T7 entre eles é `ambiguous`.
+
+**Plausibilidade.** Em Suzuka, a estrutura acompanha o traçado:
+
+- a primeira curva dupla (T1/T2);
+- as S-curves com a Dunlop (T3–T7, com T3 intermitente: 14 de 22 pilotos);
+- as Degner (T8/T9);
+- a dobra antes do hairpin (T10, intermitente) somada ao hairpin (T11);
+- a Spoon (T13/T14) e a chicane Casio (T16/T17);
+- 200R, 130R e a última curva (T12, T15, T18) como passagens em Q.
+
+Em Austin, o início dos "esses" (T2–T4) é feito sem intervenção pela maioria
+(7 de 22 intervêm na T4). T5–T9 se divide na T6→T7, cujo pleno mediano (0,66 s)
+fica logo abaixo do limiar. T13/T14 formam complexo. Hairpin, T12, T15, T19 e
+T20 são isoladas, e a T17 é intermitente (9 de 22 pilotos), com pontes avaliadas
+por 12 pilotos.
+
+**Sensibilidade (somente no notebook).** De 0,25 a 1,50 s:
+
+- Suzuka só muda em 0,25 s, quando a T4→T5 fica `ambiguous` e divide as S-curves.
+- Em Austin, a T6→T7 é `separate` em 0,25 s, `ambiguous` em 0,5–0,75 s e `join` a
+  partir de 1,0 s, quando T5–T9 formam um complexo.
+- A T14→T15 vira `join` a partir de 1,25 s (T13/T14/T15), e a T12→T13 fica
+  `ambiguous` em 1,5 s.
+
+O padrão de 0,75 s continua plausível, não universal.
+
+**Qualidade da fonte em Suzuka.** A 4.1 classificou 198 trechos de canais do
+carro como `invalid`: Speed/RPM/nGear constantes com freio a velocidade constante
+ou throttle 104. Eles atingem 68 das 107 voltas e 21 dos 22 pilotos (só HAM não
+tem), somam cerca de 828 s e chegam a 71 s seguidos (OCO11). Austin tem 4
+trechos, Monza 18 e a Austrália 1. Por isso, 26,9% das associações e 37,2% das
+decisões por volta de Suzuka ficam com dado insuficiente, contra 4,2% e 7,7% em
+Austin. O consenso por piloto absorve a perda: as fronteiras estruturais de
+Suzuka têm 14 a 22 pilotos elegíveis. Dos 258 episódios sem marcador, 250 são
+inelegíveis e 173 carregam `frozen_car_channels`; 119 começam dentro de um
+trecho invalid.
+
+**Fallback por mínimo.** Em 16 voltas de Suzuka, a T7 (Dunlop) se associa ao
+episódio da T6 pelo mínimo de velocidade, com o anchor 0,5–1,5 s depois do
+retorno ao pleno. Não há pleno sustentado dentro do episódio; a BOR16 tem uma
+amostra isolada de 96%. O `join` segue a definição do método, mas depende do
+fallback; a T6→T7 tem 19 de 22 votos `join`.
+
+**Bloqueios reais: nenhum.** A primeira tentativa de coleta falhou por bloqueio
+do IP no live timing com VPN ligada (ver Autenticação F1 TV), sem relação com o
+pipeline. Os marcadores próximos do cruzamento em viaduto de Suzuka não
+confundiram a 5.1: T10 e T15 têm 15% e 6% de anchors ambíguos. O maior índice é
+o do hairpin T11 (50%), padrão de curvas lentas também visto em Austin e na
+Austrália.
+
+O [notebook de generalização](notebooks/step_5_3a_generalization_austin_suzuka.ipynb)
+é somente leitura. Ele:
+
+- confere hashes, schemas e recibos dos quatro circuitos com 5.3A;
+- reproduz votos, consenso e grupos com as funções do pacote;
+- mede os canais congelados e confere no raw o trecho mais longo;
+- examina as fronteiras disputadas, o fallback da T7 e a sensibilidade ao limiar;
+- desenha, para Suzuka, Austin, Monza e Austrália, o **mapa do traçado com
+  complexos (azul), curvas isoladas (laranja) e passagens (losango cinza)**. As
+  zonas coloridas são os episódios de intervenção de uma volta de referência; o
+  tracejado marca grupo provisório e o marcador meio preenchido, intervenção
+  intermitente.
+
+São 9 células de código e 6 figuras, inspecionadas. O snapshot preservou os 499
+arquivos raw/processed. Uma recontagem independente fora do pacote, não
+persistida, reproduziu todas as decisões por volta, votos, estados e grupos dos
+dois rounds. Ruff aprovado.
 
 ## Uso por Python
 
