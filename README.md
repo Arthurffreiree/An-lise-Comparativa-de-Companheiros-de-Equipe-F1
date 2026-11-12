@@ -161,11 +161,13 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   ├── processed/corner_mapping/   # âncoras dos marcadores e auditoria espacial
 │   ├── processed/speed_minima/     # mínimos observados, proeminência e contexto
 │   ├── processed/corner_complexes/ # estados, evidências, votos e grupos da 5.3A
+│   ├── processed/complex_regions/  # passagens por volta e janelas da 5.3B
 │   └── features/                   # reservado para etapas futuras
 ├── logs/                           # criado automaticamente, ignorado pelo Git
 ├── notebooks/
 │   ├── step_5_3a_corner_complexes.ipynb  # comparação entre circuitos
 │   ├── step_5_3a_generalization_austin_suzuka.ipynb  # generalização e mapas
+│   ├── step_5_3b_complex_regions.ipynb  # passagens e janelas por volta
 │   ├── australia_2026/
 │   │   ├── australia_2026_collection_selection.ipynb
 │   │   ├── australia_2026_step_4_events.ipynb
@@ -197,6 +199,7 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   │   ├── corner_mapping/         # marker_matching.py, pipeline.py e cli.py
 │   │   ├── speed_minima/           # detecção, contexto, pipeline e CLI
 │   │   ├── corner_complexes/       # episódios, pleno, associação e consenso
+│   │   ├── complex_regions/        # janelas de referência, local e operacional
 │   │   └── telemetry/
 │   │       ├── temporal_validation.py
 │   │       ├── braking_events.py
@@ -220,7 +223,8 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   ├── process_throttle_events.py
 │   ├── map_corner_anchors.py
 │   ├── process_speed_minima.py
-│   └── process_corner_complexes.py
+│   ├── process_corner_complexes.py
+│   └── process_complex_regions.py
 ├── .gitignore
 ├── .python-version
 ├── README.md
@@ -2496,6 +2500,170 @@ São 9 células de código e 6 figuras, inspecionadas. O snapshot preservou os 4
 arquivos raw/processed. Uma recontagem independente fora do pacote, não
 persistida, reproduziu todas as decisões por volta, votos, estados e grupos dos
 dois rounds. Ruff aprovado.
+
+## Etapa 5.3B — passagens por volta nas regiões da 5.3A
+
+A 5.3B transforma cada registro estrutural da 5.3A (complexo, grupo provisório
+ou passagem) em **uma passagem por push lap**. Cada passagem traz intervalos
+observáveis e rastreáveis para a associação definitiva de eventos (5.4) e para as
+features (etapa 6). Não altera os complexos, não cria complexos por piloto e não
+calcula features.
+
+### Janelas
+
+| Janela | Como é determinada | O que não é |
+| --- | --- | --- |
+| Referência | Pontos médios temporais entre os anchors externos de registros vizinhos (último anchor de um, primeiro do seguinte). O primeiro e o último registro são limitados pela primeira e pela última amostra car da volta. | Entrada ou saída física da curva; ligação última→primeira curva |
+| Local | Primeiro e último anchor do registro ± `anchor_context_seconds` (1 s), dentro da referência | Tempo de passagem pela curva |
+| Operacional | União dos episódios 5.3A associados aos marcadores do registro naquela volta | Extensão geométrica da curva |
+
+- **Janela de referência.** Partilha a volta: o fim de um registro é o início do
+  seguinte. Usa intervalo semiaberto, e o último registro inclui o fim da volta.
+  Os limites dependem só dos anchors, nunca do estilo de outro piloto. Um anchor
+  com alerta bloqueante não define limite (o mesmo critério da 5.3A:
+  `anchor_data_gap`, `distant_observed_anchor`, `shared_position_sample`,
+  `candidate_pool_limited`, `no_ordered_assignment`); o lado fica ausente e
+  registrado.
+- **Janela operacional.** Reaproveita os episódios persistidos no recibo da 5.3A
+  e não reassocia eventos por sobreposição.
+  - **Início:** primeira amostra de intervenção (`Brake=True` ou acelerador abaixo
+    de 95%), já sem o pleno inicial corrigido na revisão da 5.3A.
+  - **Fim:** primeiro retorno observado a ≥95%.
+  - **Confirmação do pleno:** registrada à parte, com os limiares herdados da 5.3A
+    (≥0,75 s, ≥3 amostras, gaps ≤1 s), procurando até o próximo episódio ou o fim
+    da volta.
+  - **Incerteza de amostragem:** brackets `Earliest/Latest` (amostra anterior e
+    amostra observada).
+  - **Vários episódios:** um registro pode reunir mais de um episódio; o pleno
+    interno entre eles fica em `MaxInternalFullThrottleSeconds`.
+  - **Censura:** à esquerda quando um marcador anterior do registro tem dado
+    insuficiente ou a amostra anterior ao início é inválida ou separada por gap; à
+    direita quando um marcador posterior tem dado insuficiente.
+
+### Intervenção por volta e episódios compartilhados
+
+`RowType` e `IdentificationStatus` vêm da 5.3A e não mudam. A intervenção é uma
+observação da volta, em `InterventionStatus`:
+
+| Status | Significado |
+| --- | --- |
+| `observed` | Há episódio próprio; uma passagem também pode ter intervenção numa volta |
+| `not_detected` | Todos os marcadores sem intervenção, com janela local coberta; `NoDetectedIntervention=True` |
+| `shared_with_neighbor` | O episódio da passagem pertence ao grupo vizinho |
+| `insufficient_data` | A intervenção não pôde ser determinada |
+
+`NoDetectedIntervention=True` não prova que o piloto nunca freou; significa que
+nenhuma intervenção foi observada nas condições definidas.
+
+Quando o mesmo episódio está associado a marcadores de dois registros na volta, a
+janela não é cortada nem duplicada:
+- se um dos registros é passagem, ela cede o episódio ao grupo;
+- se são dois grupos, o episódio fica nos dois, marcado `shared_episode_unresolved`,
+  e a 5.4 decide.
+
+`SharedEpisodeWith` lista os vizinhos envolvidos. Episódios 5.3A sem marcador e
+mínimos 5.2 dentro da janela de referência ficam em `CandidateEpisodeIds` e
+`CandidateMinimumNumbers`, sem atribuição definitiva.
+
+### Qualidade da passagem
+
+`PassageQualityStatus` é independente do status estrutural:
+
+- `insufficient_data`: intervenção indeterminada, ou, sem janela operacional
+  própria, anchor inutilizável ou janela local não coberta.
+- `partial`: dados utilizáveis com ressalvas, como janela de referência com gap
+  ou trecho inválido, janela censurada, marcador interno sem associação ou, com
+  intervenção observada, defeito fora da janela operacional.
+- `complete`: nenhum desses problemas.
+
+Gaps e trechos car `invalid` são avaliados por passagem, com o mesmo critério de
+cobertura da 5.3A (`interval_quality`), e nunca descartam a volta inteira.
+
+### Saídas e execução
+
+Partição: `data/processed/complex_regions/season=YYYY/round=RR/Q/`, com
+`complex_passages.parquet` (uma linha por volta × registro, schema tipado versão 1)
+e `processing.json`. O recibo traz versões, parâmetros (próprios e herdados da 5.3A),
+hashes de seleção, telemetrias, fontes e implementação, contagens por status,
+cobertura por piloto e registro, motivos de limitação e episódios compartilhados.
+
+```powershell
+python scripts/process_complex_regions.py --season 2026 --round 13
+python scripts/process_complex_regions.py --season 2026 --round 13 --force
+python scripts/process_complex_regions.py --season 2026 --all
+python scripts/process_complex_regions.py --season 2026 --round 13 --anchor-context-seconds 0.5
+```
+
+O único parâmetro próprio é `--anchor-context-seconds` (padrão 1.0). Os limiares de
+pleno e gap são lidos do recibo da 5.3A, para não divergir. A etapa só roda com a
+5.3A atual: mesma seleção, mesmas telemetrias, saídas e implementação conferidas
+por hash; anchors, mínimos e recibo de qualidade idênticos aos que a 5.3A consumiu.
+Fonte desatualizada gera produto vazio tipado e status `partial`. Sem push laps
+(Interlagos), o produto é vazio e o status `success`. O processamento é offline,
+com skip por fingerprint, regeneração com `--force` e escrita atômica.
+
+### Resultados verificados em 2026-11-12
+
+| | Monza | Austrália | Austin | Suzuka |
+| --- | ---: | ---: | ---: | ---: |
+| Voltas × registros = passagens | 96×8 = 768 | 101×10 = 1.010 | 84×16 = 1.344 | 107×9 = 963 |
+| complete / partial / insufficient | 643/81/44 | 843/113/54 | 1.216/75/53 | 539/166/258 |
+| Utilizáveis (complete + partial) | 94,3% | 94,7% | 96,1% | 73,2% |
+| Janelas operacionais (com 2+ episódios) | 542 (28) | 700 (47) | 764 (85) | 509 (99) |
+| Sem intervenção / episódio cedido a grupo | 181/1 | 251/5 | 494/33 | 193/3 |
+| Episódios compartilhados (disputas entre grupos) | 1 (0) | 5 (0) | 38 (9) | 3 (0) |
+| Pleno confirmado após o retorno | 537 | 674 | 698 | 497 |
+| Ultrapassam a referência (início/fim) | 0/6 | 2/35 | 133/188 | 1/70 |
+
+Conferências pedidas, todas atendidas:
+
+- **Monza:** T1/T2 é uma única passagem operacional para LEC e HAM. Em 7 de 9
+  passagens, os dois mínimos ficam na mesma janela (LEC17: 83 km/h `weak` e 74 km/h
+  `prominent`). As voltas congeladas de Roggia (COL, GAS, SAI, ALB) não ficam
+  `complete`. T3/T10 continuam passagens; T6 e T7, regiões distintas.
+- **Austrália:** T9/T10 e T13/T14 agrupados. A T12 é a mesma região para todos,
+  e 77 de 93 janelas observadas começam sem freio (NOR e PIA só aliviam).
+- **Austin:** T5/T6 e T7/T8/T9 continuam separados e provisórios. A T4 cede o
+  episódio a T5/T6 em 24 voltas, e 9 voltas têm um episódio único de T5 a T9 para
+  a 5.4.
+- **Suzuka:** T3–T7 é uma unidade com os cinco marcadores e anchors acessíveis.
+  As regiões congeladas são identificadas por passagem; 86 das 107 voltas têm
+  regiões completas ao lado das comprometidas, e a T15 continua representada.
+
+O [notebook da 5.3B](notebooks/step_5_3b_complex_regions.ipynb) é offline e somente
+leitura, com 11 células de código e 11 figuras inspecionadas. Ele confere schemas,
+hashes, identidade estrutural, partição da volta e invariantes. Mostra cobertura
+por piloto e registro, gráficos de velocidade/acelerador/freio com as três janelas
+(Monza T1/T2, Austrália T9–T12, Austin T4–T9, Suzuka) e passagens sem intervenção,
+e encerra com a prontidão para a 5.4.
+
+Validação, sem gravar em `data/`:
+
+- **Recontagem independente:** um script fora do pacote reproduziu as 4.085 linhas
+  dos quatro circuitos em 21 campos (janelas, posse, retorno, confirmação,
+  brackets, censura, cobertura, candidatos e status), sem divergência.
+- **Cópia dos dados:**
+  - sem mudança, fez skip;
+  - `--force` gerou Parquet idêntico byte a byte;
+  - mudar `--anchor-context-seconds` invalidou;
+  - saída corrompida ou apagada foi regenerada;
+  - saída 5.3A ou recibo 4.1 alterados geraram `partial` com fonte desatualizada.
+- **Dados reais:** `--all` fez skip nos cinco rounds; os 499 arquivos anteriores
+  mantiveram hash e mtime. Ruff aprovado.
+
+**Limitações e prontidão para a 5.4.**
+
+- As janelas de referência são computacionais; ultrapassagens da operacional são
+  esperadas onde os marcadores são próximos.
+- A janela local é aproximada.
+- A associação de marcadores é a da 5.3A, inclusive a margem de 0,5 s.
+- Ficam para a 5.4:
+  - as 9 disputas entre grupos de Austin;
+  - os episódios candidatos (33, 61, 29 e 243 passagens em Monza, Austrália,
+    Austin e Suzuka);
+  - os retornos não sustentados seguidos de candidato (2, 19, 4 e 10), como o
+    alívio antes da Dunlop em ANT2;
+  - os mínimos candidatos, que incluem `weak` e sem classe.
 
 ## Uso por Python
 

@@ -21,6 +21,9 @@
   novamente. Execute-o quando houver suporte e registre impedimentos reais.
   Notebooks complementam a auditoria dos arquivos, sem substituí-la ou criar uma
   suíte de testes. Não são exigidos notebooks retroativos nesta convenção.
+- Em visualizações e exemplos de notebooks, priorize os companheiros de equipe
+  NOR–PIA, RUS–ANT e HAM–LEC, mostrando os dois pilotos do par quando houver
+  dados utilizáveis. Use outros pilotos só quando o caso exigir.
 
 Estas orientações registram decisões anteriores; novas instruções explícitas
 do usuário podem atualizá-las. Pendências documentadas não são ordens para

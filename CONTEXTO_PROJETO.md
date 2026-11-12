@@ -8,6 +8,140 @@ do chat. O [README](README.md) documenta o uso; o código define o comportamento
 implementado. Confirme o estado dos arquivos antes de tratar números históricos
 como resultados atuais.
 
+## Etapa 5.3B — passagens por volta, concluída (2026-11-12)
+
+Implementada a partir do prompt do GPT, com os ajustes A–G da revisão (o Codex
+ficou sem tokens antes de implementar). Os produtos de 4.x, 5.1, 5.2 e 5.3A são
+apenas lidos. Código em `processing/complex_regions/` (parameters, schema, windows,
+pipeline, cli) e `scripts/process_complex_regions.py`. Algoritmo e schema na versão 1.
+Reutiliza da 5.3A `prepare_car`, `interval_quality`, `_runs` e
+`sustained_full_throttle_duration`, além da leitura de seleção e telemetria.
+
+Decisões:
+- **Unidade:** uma linha por push lap × registro estrutural da 5.3A, incluindo
+  passagens e provisórios.
+- **Referência:** pontos médios temporais entre os anchors externos de registros
+  vizinhos, em intervalo semiaberto que particiona a volta. Os extremos são
+  limitados pela própria volta, sem fechamento. Um anchor com alerta bloqueante
+  (mesmo critério da 5.3A) deixa o lado ausente, registrado.
+- **Local:** primeiro e último anchor ± 1 s, dentro da referência, para todos os
+  registros.
+- **Operacional:** união dos episódios 5.3A associados aos marcadores (do recibo
+  da 5.3A, `audit.laps`), sem reassociar eventos.
+  - Início na primeira amostra de intervenção; fim no primeiro retorno ≥95%.
+  - Confirmação do pleno (limiares herdados) separada, até o próximo episódio ou o
+    fim da volta.
+  - Brackets `Earliest/Latest` registram a incerteza de amostragem.
+  - Censura quando há marcador insuficiente nas pontas ou quando a amostra anterior
+    ao início é inválida ou separada por gap.
+- **Intervenção é observação por volta.** Passagens cedem episódios
+  compartilhados a grupos; disputas entre grupos ficam marcadas
+  `shared_episode_unresolved` para a 5.4.
+- **Qualidade:** `insufficient_data` só quando a intervenção é indeterminada ou,
+  sem janela operacional própria, quando o anchor ou a janela local estão
+  comprometidos. Com intervenção observada, defeitos fora da janela operacional
+  tornam a passagem `partial`. A primeira versão marcava como insuficientes
+  passagens de complexos longos com janela operacional íntegra (T3–T7 de Suzuka,
+  janela local de ~12 s) e foi corrigida.
+- **Fontes:** a 5.3A, os anchors, os mínimos e o recibo 4.1 precisam ser
+  idênticos aos que a 5.3A consumiu; se não forem, o produto fica vazio, tipado e
+  `partial`. Sem push laps, o produto vazio é `success`, como na 5.3A.
+- **Parâmetros:** o único parâmetro próprio é `anchor_context_seconds` (1,0).
+
+Persistido em `data/processed/complex_regions/season=2026/round=R/Q/`
+(`complex_passages.parquet` e `processing.json`):
+
+| | Monza | Austrália | Austin | Suzuka |
+| --- | ---: | ---: | ---: | ---: |
+| Passagens (complete/partial/insufficient) | 768 (643/81/44) | 1.010 (843/113/54) | 1.344 (1.216/75/53) | 963 (539/166/258) |
+| Janelas operacionais (2+ episódios) | 542 (28) | 700 (47) | 764 (85) | 509 (99) |
+| Sem intervenção / episódio cedido | 181/1 | 251/5 | 494/33 | 193/3 |
+| Episódios compartilhados (disputas) | 1 (0) | 5 (0) | 38 (9) | 3 (0) |
+| Pleno confirmado | 537 | 674 | 698 | 497 |
+| Censura esquerda/direita | 3/7 | 13/22 | 3/8 | 40/23 |
+| Ultrapassagens da referência (início/fim) | 0/6 | 2/35 | 133/188 | 1/70 |
+
+Interlagos: produto vazio tipado, `success`.
+
+Todas as conferências do prompt foram atendidas:
+- **Monza:** T1/T2 é uma única passagem (dois mínimos na mesma janela em 7 de 9 de
+  LEC/HAM). Roggia congelada não fica `complete`. T3/T10 continuam passagens; T6 e
+  T7 continuam separados.
+- **Austrália:** T9/T10 e T13/T14 permanecem agrupados. Na T12, 77 de 93 janelas
+  começam sem freio; NOR e PIA têm a mesma região.
+- **Austin:** T5/T6 e T7/T8/T9 continuam provisórios e separados. A T4 cede o
+  episódio em 24 voltas, e há 9 disputas.
+- **Suzuka:** T3–T7 é uma unidade com marcadores e anchors acessíveis. Os
+  congelamentos são identificados por passagem, e 86 de 107 voltas têm regiões
+  completas ao lado das comprometidas.
+
+Conferências não persistidas (scripts e cópia temporários):
+- **Recontagem independente fora do pacote:** 4.085 linhas, 21 campos, sem
+  divergência.
+- **Cópia de Monza:**
+  - sem mudança, fez skip;
+  - `--force` gerou Parquet idêntico byte a byte;
+  - mudança de parâmetro invalidou;
+  - saída corrompida ou apagada foi regenerada;
+  - 5.3A ou recibo 4.1 alterados geraram `partial` com fonte desatualizada;
+  - a restauração reproduziu o arquivo idêntico.
+- **Dados reais:** `--all` fez skip nos cinco rounds. Os 499 arquivos anteriores
+  ficaram intactos (hash e mtime); surgiram 10 arquivos novos, só em
+  `complex_regions`.
+
+Somente no notebook `notebooks/step_5_3b_complex_regions.ipynb` (11 células de
+código, 11 figuras inspecionadas, sem erros; o snapshot preservou 509 arquivos):
+- cobertura por piloto × registro;
+- gráficos com as três janelas;
+- prontidão para a 5.4:
+  - episódios candidatos em 33/61/29/243 passagens;
+  - retorno não sustentado seguido de candidato em 2/19/4/10 passagens;
+  - mínimos candidatos em 663/748/860/678 passagens.
+
+Limitações:
+- a referência é computacional, e ultrapassagens são esperadas onde os
+  marcadores são próximos;
+- a janela local é aproximada;
+- a associação é a da 5.3A, com margem de 0,5 s; por exemplo, o alívio antes da
+  Dunlop em ANT2 fica como candidato;
+- os mínimos candidatos incluem `weak` e sem classe;
+- `NoDetectedIntervention` não prova ausência de freio.
+
+### Decisão para a etapa 6: comparabilidade entre companheiros (2026-11-12)
+
+Acordado com o usuário depois da análise da qualidade de Suzuka:
+- As comparações entre companheiros usam somente regiões (registros da 5.3A) em
+  que os dois pilotos têm pelo menos 2 passagens utilizáveis (`complete` ou
+  `partial`) na 5.3B.
+- Suzuka entra como circuito complementar, com ressalva explícita. As conclusões
+  principais se apoiam em Monza, Austrália e Austin. Em Suzuka, Cadillac (3 de 9
+  regiões comparáveis) e Haas (4 de 9) quase não permitem comparação.
+- O tratamento conservador continua: exclusão por passagem, sem interpolar,
+  reconstruir ou coletar de novo para recuperar trechos congelados, já que a fonte
+  da F1 é a mesma.
+
+Base da decisão (contagem em memória sobre os Parquets da 5.3B, não persistida):
+
+| | Monza | Austrália | Austin | Suzuka |
+| --- | ---: | ---: | ---: | ---: |
+| Pares equipe×região com os dois pilotos com ≥2 passagens utilizáveis | 77/88 (88%) | 79/80 (99%) | 174/176 (99%) | 81/99 (82%) |
+
+Em Suzuka, a fração utilizável cai ao longo da volta:
+
+| Região | T3–T7 | T8/T9 | T1/T2 | T10/T11 | T16/T17 | T12 | T13/T14 | T18 | T15 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Utilizável | 88% | 85% | 83% | 79% | 76% | 74% | 64% | 59% | 50% |
+
+Ficaram sem nenhuma passagem utilizável ALB na T1/T2, OCO na T15 e ALO na T18. A
+causa são os canais do carro congelados: 198 trechos em 68 de 107 voltas, de 21 dos
+22 pilotos, cerca de 830 s (perto de 9% do tempo de telemetria car). Nesses trechos
+a posição segue normal, o que indica falha do canal de telemetria do carro; a causa
+exata não é conhecida.
+
+Pendências (não são ordens): a 5.4, com associação definitiva das disputas e dos
+candidatos; as pendências anteriores continuam. README atualizado. Versionado no
+commit `5.3B: complex regions per lap`.
+
 ## Generalização da 5.3A — Suzuka e Austin (2026-11-12)
 
 Pedido: executar o pipeline atual em Austin e Suzuka **sem alterar thresholds**,
@@ -126,8 +260,9 @@ Bloqueios reais: nenhum. Limitações:
 - DRY inferido.
 
 Pendências (não são ordens): avaliar se a coleta deve completar Distance sem o
-passo manual; as pendências de baixa prioridade da 5.3A continuam. A 5.3B não foi
-iniciada. README atualizado; sem commit.
+passo manual; as pendências de baixa prioridade da 5.3A continuam. README
+atualizado. Versionado no commit `5.3A: Suzuka and Austin validation`. A 5.3B foi
+implementada depois (seção acima).
 
 ## Etapa 5.3A — concluída e revisada (2026-11-12)
 
@@ -589,6 +724,12 @@ reexecutável e independente da execução do pipeline, sem alterar raw/processe
 coletar dados ou duplicar a implementação. Execute quando houver suporte e
 registre impedimentos reais; notebooks não substituem auditoria dos arquivos.
 Não se exigem notebooks retroativos nem testes automatizados.
+Em 2026-11-12, o usuário pediu que as visualizações priorizem companheiros de
+equipe: NOR–PIA (McLaren), RUS–ANT (Mercedes) e HAM–LEC (Ferrari). Ao escolher
+pilotos e voltas de exemplo, mostre os dois pilotos de um desses pares, quando
+houver dados utilizáveis. Outros pilotos entram só quando o caso exigir, como um
+congelamento ou evento específico. Vale daqui em diante; os notebooks já
+existentes não foram alterados.
 
 ## Histórico das decisões
 
@@ -629,6 +770,10 @@ Não se exigem notebooks retroativos nem testes automatizados.
 14. Em 2026-11-10, a Etapa 5.1 persistiu âncoras espaciais observadas dos marcadores
     nas push laps, com correspondência ordenada e notebook próprio executado.
     Não detecta mínimos de velocidade, ápices ou fronteiras de curva.
+15. Em 2026-11-12, ficou decidido com o usuário, para a etapa 6, que comparações
+    entre companheiros só usam regiões em que cada piloto tem pelo menos 2
+    passagens utilizáveis. Suzuka entra como circuito complementar, por causa dos
+    canais do carro congelados (detalhes na seção da 5.3B).
 
 ## Estado implementado
 
