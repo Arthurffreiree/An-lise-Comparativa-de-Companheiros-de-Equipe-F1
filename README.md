@@ -152,9 +152,17 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   └── features/                   # reservado para etapas futuras
 ├── logs/                           # criado automaticamente, ignorado pelo Git
 ├── notebooks/
-│   ├── lec_volta17_velocidade_curvas.ipynb
-│   ├── norris_brasil_2026_velocidade_curvas.ipynb
-│   └── step_5_1_corner_mapping.ipynb
+│   ├── australia_2026/
+│   │   ├── australia_2026_collection_selection.ipynb
+│   │   ├── australia_2026_step_4_events.ipynb
+│   │   ├── australia_2026_step_5_1_corner_mapping.ipynb
+│   │   └── australia_2026_step_5_2_speed_minima.ipynb
+│   ├── brasil_2026/
+│   │   └── norris_brasil_2026_velocidade_curvas.ipynb
+│   └── monza_2026/
+│       ├── lec_volta17_velocidade_curvas.ipynb
+│       ├── step_5_1_corner_mapping.ipynb
+│       └── step_5_2_speed_minima.ipynb
 ├── src/f1_analysis/
 │   ├── cli.py
 │   ├── collection/
@@ -1466,7 +1474,7 @@ clustering, predição e dashboard continuam fora desta implementação.
 
 ## Notebook de inspeção: Leclerc, volta 17
 
-O [notebook de velocidade e curvas](notebooks/lec_volta17_velocidade_curvas.ipynb)
+O [notebook de velocidade e curvas](notebooks/monza_2026/lec_volta17_velocidade_curvas.ipynb)
 mostra a volta 17 do Leclerc em Monza 2026, round 13, Q/Q3, com a trajetória
 colorida pela velocidade e os 11 marcadores T1–T11 do `circuit.parquet`.
 Foi executado e contém o gráfico e as tabelas incorporados à saída.
@@ -1520,7 +1528,7 @@ notebook; os 105 arquivos raw/processed continuaram intactos.
 
 ## Brasil 2026 / Norris: inspeção visual executada
 
-O [notebook de Norris](notebooks/norris_brasil_2026_velocidade_curvas.ipynb)
+O [notebook de Norris](notebooks/brasil_2026/norris_brasil_2026_velocidade_curvas.ipynb)
 contém o mapa de velocidade, os 15 marcadores e a inspeção da T1 de São Paulo
 2026, round 20, Q. Foi executado em 2026-11-10, com tabelas e duas figuras salvas
 nas saídas das células. Os dados e o notebook anteriores de Monza foram preservados.
@@ -1734,7 +1742,7 @@ avisos padrão: `mapped` também exige ler as métricas, não só o status.
 
 ### Notebook e convenção de validação
 
-Abra [step_5_1_corner_mapping.ipynb](notebooks/step_5_1_corner_mapping.ipynb)
+Abra [step_5_1_corner_mapping.ipynb](notebooks/monza_2026/step_5_1_corner_mapping.ipynb)
 com o kernel da `.venv` e execute em ordem. Foi executado com os arquivos reais,
 contendo integridade/hashes, conferência de cada âncora e vizinhas no raw,
 tabelas HAM/LEC, dois mapas completos, zoom T1/T2, ordem de todas as voltas,
@@ -1878,7 +1886,7 @@ permanece pendente para 5.1.1. Não comparar pilotos sem informar cobertura úti
 - A cobertura por região entre anchors não mede cobertura por curva (ver abaixo);
   deve ser refeita por complexo na 5.3.
 
-O [notebook 5.2](notebooks/step_5_2_speed_minima.ipynb) é offline, somente leitura:
+O [notebook 5.2](notebooks/monza_2026/step_5_2_speed_minima.ipynb) é offline, somente leitura:
 audita raw/Parquets, mostra defeitos, eventos marcados por piloto/região e por rota
 de marcação, a pendência de freio a pleno acelerador, cobertura entre anchors
 consecutivos, quantis dos saltos, sensibilidade 3/5/10/15/20, LEC17/HAM14,
@@ -1912,6 +1920,83 @@ Censura, cobertura insuficiente ou |Δcar–pos| >150 ms deixam distância nula.
 Distância percorrida não é calculada. Notebook executado e figuras inspecionadas.
 Futuras comparações entre companheiros devem reportar voltas/regiões utilizáveis
 por piloto. Regiões são provisórias; a Etapa 5.3 não foi iniciada.
+
+## Validação completa — Austrália 2026, Q
+
+Em 2026-11-11 foi executado o fluxo existente para o round 1, sem alterar
+algoritmos ou limiares. Sequência de coleta e seleção:
+
+```powershell
+python scripts/collect_data.py --season 2026 --event Australia --session Q
+python scripts/process_qualifying.py --season 2026 --round 1
+python scripts/collect_push_telemetry.py --season 2026 --round 1
+```
+
+A coleta sem telemetria deixou Distance ausente nos 14 marcadores. Depois da
+coleta seletiva, o circuito foi completado com os coletores existentes; isso
+não grava telemetria adicional fora das push laps:
+
+```python
+from f1_analysis.collection.circuit_collector import collect_circuit
+from f1_analysis.collection.pipeline import collect_event
+from f1_analysis.collection.session_collector import load_session
+
+collect_circuit(load_session(2026, 1, "Q", telemetry=True))
+collect_event(2026, 1, "Q")  # skip dos artefatos; atualiza cobertura no manifesto
+```
+
+Processamento local e separado da coleta:
+
+```powershell
+python scripts/process_telemetry_events.py --season 2026 --round 1
+python scripts/process_throttle_events.py --season 2026 --round 1
+python scripts/map_corner_anchors.py --season 2026 --round 1
+python scripts/process_speed_minima.py --season 2026 --round 1
+```
+
+No Windows, use `.venv\Scripts\python.exe` no lugar de `python`.
+As CLIs 4.1/4.2 retornaram 1 por status partial de qualidade; os recibos não têm
+erros de processamento por volta. Não se usou force.
+
+| Produto persistido | Resultado |
+| --- | --- |
+| Voltas | 353 preservadas; 163 válidas; 101 push laps de 19 pilotos |
+| Telemetria | 101 arquivos, todos com car/pos |
+| Circuito | 14 marcadores, Distance completo; ignorado na análise espacial |
+| Freio | 698 eventos, 679 complete/19 incomplete |
+| Acelerador | 3.154 eventos, incluindo 322 overlaps associados à frenagem |
+| Anchors | 1.414: 1.143 mapped/271 ambiguous |
+| Mínimos | 1.459: 757 prominent/470 weak/232 sem classe; 1.202 complete/257 incomplete |
+
+Abra os notebooks em ordem para leitura; cada um é reexecutável e independente
+dos demais, consumindo apenas os arquivos locais:
+
+1. [Coleta, seleção e streams](notebooks/australia_2026/australia_2026_collection_selection.ipynb).
+2. [Etapas 4.1/4.2 — eventos e qualidade](notebooks/australia_2026/australia_2026_step_4_events.ipynb).
+3. [Etapa 5.1 — anchors e marcadores](notebooks/australia_2026/australia_2026_step_5_1_corner_mapping.ipynb).
+4. [Etapa 5.2 — mínimos, cobertura e distâncias](notebooks/australia_2026/australia_2026_step_5_2_speed_minima.ipynb).
+
+Foram executadas 34 células de código, com 22 figuras inspecionadas. Incluem
+conferência de hashes/schemas/índices raw, eventos/posições, casos LEC23/HAM24/NOR25,
+mapas, cobertura k/N por piloto/região e sensibilidade de proeminência.
+Ruff check/format aprovados. Processamento e notebooks preservaram raw; nova
+execução confirmou skip, incluindo coleta sem carregar a sessão novamente.
+
+**Limites encontrados:** um trecho invalid em RUS13 e 28 saltos implausíveis;
+gaps em 64 voltas car/60 pos; 19 pares de mínimos iguais separados por subida
+pequena; 15 frenagens sem tokens somente a pleno acelerador. Os tokens de exclusão
+marcam dois freios/dois overlaps de RUS13 e um freio/um overlap de LAW7.
+O FastF1 não forneceu voltas de STR/SAI; VER não tem push lap selecionada.
+DRY foi inferido pelos compostos, sem dados de rainfall.
+
+Em memória, 738/757 prominent+complete têm ciclo compatível (97,49%). Entre as
+19 exceções, 16 apresentam pleno acelerador observado, duas gap e uma salto.
+Há **195 candidatos internos em [8;25) km/h**: a lacuna que motivou o padrão 10
+em Monza não se repete em Albert Park. A sensibilidade não recalcula confirmação;
+o limiar permanece operacional e precisa de reavaliação por circuito.
+Nenhuma dessas contagens define curva, causa física ou estilo de pilotagem.
+Distâncias usam apenas XY observados; cobertura, ciclos e distâncias não ampliam
+schemas. Os dados anteriores foram preservados; 5.1.1/5.3 não foram implementadas.
 
 ## Uso por Python
 

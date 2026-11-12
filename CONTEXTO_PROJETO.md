@@ -8,13 +8,106 @@ do chat. O [README](README.md) documenta o uso; o código define o comportamento
 implementado. Confirme o estado dos arquivos antes de tratar números históricos
 como resultados atuais.
 
+## Organização dos notebooks (2026-11-11)
+
+Os oito notebooks foram separados por circuito e ano em `notebooks/australia_2026/`
+(quatro), `notebooks/brasil_2026/` (um) e `notebooks/monza_2026/` (três), mantendo
+os nomes dos arquivos. Links do README e deste contexto, árvore de diretórios e
+exemplos opcionais de exportação de figuras foram atualizados.
+
+Conferência manual: os oito notebooks encontram a raiz a partir das novas pastas;
+lógica das células, metadados e saídas salvas foram preservados. Referências locais
+válidas e Ruff aprovado. Não houve reexecução integral dos notebooks nesta mudança
+de organização, nem alteração dos dados ou do pipeline.
+
+## Validação ponta a ponta — Austrália 2026, Q (2026-11-11)
+
+Executado o fluxo existente, sem alterar algoritmos, parâmetros, schemas ou
+seleção científica: coleta de Q por nome Australia (round 1) → qualifying_laps →
+coleta seletiva de telemetria → 4.1 → 4.2 → 5.1 → 5.2.
+A primeira coleta salvou 14 marcadores sem Distance; depois da coleta push, foi
+chamado collect_circuit(load_session(2026, 1, "Q", telemetry=True)), usando os
+coletores existentes e o cache da sessão, para completar 14/14. collect_event sem
+force atualizou a cobertura no manifesto. Essa Distance não entrou na análise espacial.
+A autenticação permaneceu delegada ao FastF1/configuração local, sem expor credenciais.
+
+Saídas persistidas em season=2026/round=1:
+- 353 linhas raw e processed, 163 válidas, 101 push laps de 19 pilotos.
+  Raw contém 20 pilotos; VER tem duas linhas e zero push. FastF1 informou ausência
+  de voltas de STR/SAI; nenhuma linha foi fabricada. DRY inferido pelos compostos,
+  sem rainfall disponível. Todos os segmentos Q1/Q2/Q3 determinados.
+- 101 Parquets seletivos, todos com car e pos, sem arquivos fora da seleção.
+- 698 frenagens: 679 complete/19 incomplete.
+- 3.154 eventos de acelerador: 1.075 reduções, 1.101 recuperações, 656 coasting,
+  322 overlaps; 3.071 complete/83 incomplete. Os 322 overlaps têm associação
+  única à frenagem; 114 não contêm amostras acima do threshold operacional.
+- 1.414 anchors (101×14): 1.143 mapped/271 ambiguous; nenhum unmapped, inversão,
+  empate ou amostra compartilhada na escolha ordenada. Distância mediana
+  marcador–anchor 3,218 m, p95 10,035 m, máximo 43,285 m (OCO7/T8).
+  22 anchors com gap e quatro com distância de aviso >25 m.
+- 1.459 mínimos: 757 prominent, 470 weak, 232 sem classe; 1.202 complete e
+  257 incomplete (25 internos por confirmação). Todos os prominent são complete.
+  EventContextStatus: 1.358 available/101 partial; todos os contextos-fonte válidos.
+  Prominent+complete por volta: 4:1 volta, 5:2, 6:8, 7:44, 8:32, 9:9, 10:5.
+
+Qualidade persistida:
+- Um trecho invalid em RUS13, 39,168–40,168 s, cinco amostras,
+  Speed325/RPM11182/nGear8, com freio e throttle104. Nenhum unconfirmed.
+- 28 saltos implausíveis em 13 pilotos, entre −250 e +184,028 m/s².
+  Não se decide qual extremo está errado. Casos HAD2/HAD5 foram inspecionados.
+- frozen_car_channels em dois freios e dois overlaps de RUS13;
+  throttle_above_100 em um freio e um overlap de LAW7.
+- Status partial nas 4.1/4.2 decorre dos avisos de qualidade, sem errors por volta:
+  64 voltas com gaps car, 60 com gaps pos; 732 eventos throttle de uma amostra.
+  A detecção vigente foi preservada.
+
+Diagnósticos somente em memória, nos novos notebooks:
+- 738/757 prominent+complete com ciclo compatível (97,49%), também ao excluir
+  eventos com tokens de qualidade. Exceções: 16 pleno acelerador observado,
+  dois gap, um salto. São grupos diagnósticos, não causas físicas comprovadas.
+- 48 ciclos exploratórios de freio/recuperação sem prominent+complete:
+  20 gap, seis salto, dois freio a pleno (pendência), 20 outras causas.
+- Distribuição interna: <8:432; [8;25):195; ≥25:600. A faixa intermediária
+  representa 15,9% dos 1.227 candidatos internos; a lacuna de Monza não se repete.
+  Mantido o padrão 10 para validação, não certificado como universal.
+  Sensibilidade 3/5/10/15/20 filtra proeminências persistidas sem recalcular status.
+- 19 pares de mínimos iguais separados por subida <10; 15 frenagens sem tokens
+  com freio somente a throttle ≥98%. Pendências descritivas, sem novas exclusões.
+- Cobertura por piloto/região em k/N, usando início do platô em intervalo
+  semiaberto e freio ligado sem tokens de exclusão. Regiões não são curvas.
+- Mapas/velocidade/distâncias de LEC23 e HAM24 (melhores push laps dos pilotos);
+  5.1 também NOR25. LEC23: 12 candidatos, nove distâncias ao anchor disponíveis.
+  HAM24: T1/T2 mostra dois mínimos iguais, ambos com proeminência alta pela regra
+  de igualdade. Isso não prova duas curvas independentes. Distâncias exclusivamente
+  XY observados/10; sem Distance, interpolação ou instante fictício de platô.
+
+Notebooks próprios, offline e somente leitura:
+1. notebooks/australia_2026/australia_2026_collection_selection.ipynb (5 células de código/3 figuras);
+2. notebooks/australia_2026/australia_2026_step_4_events.ipynb (6/3);
+3. notebooks/australia_2026/australia_2026_step_5_1_corner_mapping.ipynb (7/4);
+4. notebooks/australia_2026/australia_2026_step_5_2_speed_minima.ipynb (16/12).
+Total 34 células executadas e 22 figuras inspecionadas. Conferidos schemas, versões,
+hashes de entradas/implementação, todos os anchors/candidatos/posições e associações.
+A leitura Parquet normaliza list<item> para list<element> na 4.1/4.2; tipos e
+metadados de versão são conferidos separadamente, sem mudar schemas.
+
+Verificações manuais: processamento preservou os 231 arquivos raw, incluindo o
+manifesto. Reexecução sem force fez skip em todos os cinco processadores, preservando
+hash/mtime dos 254 arquivos raw/processed. Coleta base e 101 telemetrias fizeram skip
+com carregamento de sessão bloqueado na conferência; só manifesto mudou para
+registrar tentativas. Cada notebook preservou os 254 arquivos durante execução.
+Os 200 arquivos preexistentes protegidos (dados de outros GPs, src/scripts e
+notebooks anteriores) mantiveram hash/mtime. Snapshot temporário fora do projeto.
+Ruff check/format aprovados nos quatro notebooks; nenhuma suíte foi criada.
+README atualizado. Sem commit; sem implementação da 5.1.1 ou 5.3.
+
 ## Etapa 5.2 — encerrada em 2026-11-11
 
 Etapa encerrada e commitada com o ajuste fino abaixo, no commit
 `5.2: speed minima + car quality tokens (4.1/4.2)`. O commit anterior,
 `5.2: corner anchors`, contém a 5.1; o nome ficou trocado e não foi reescrito,
 porque já estava publicado. Revisados `processing/speed_minima/{detection,context,pipeline}.py`
-e `notebooks/step_5_2_speed_minima.ipynb`; criados o módulo compartilhado
+e `notebooks/monza_2026/step_5_2_speed_minima.ipynb`; criados o módulo compartilhado
 `processing/telemetry/car_quality.py` e sua integração nos pipelines/CLIs de
 freio/acelerador. Detecções 4.1/4.2 preservadas: somente EventLimitations muda.
 Algoritmo/schema: freio 3/2, throttle 2/1, mínimos 1/1. CLI/uso no README.
@@ -425,7 +518,7 @@ gerou saída vazia com schema completo para Brasil/round 20: zero push laps,
 sem inspecionar suas 24 telemetrias fora da seleção. Esses dois produtos estão
 persistidos; a configuração de 3 m foi apenas uma conferência e não é a vigente.
 
-Notebook obrigatório `notebooks/step_5_1_corner_mapping.ipynb` criado e executado:
+Notebook obrigatório `notebooks/monza_2026/step_5_1_corner_mapping.ipynb` criado e executado:
 integridade e hashes, conferência de todos os candidatos/âncoras/vizinhas contra
 o raw, tabelas HAM14/LEC17, mapas individuais, zoom T1/T2, validação de ordem de
 todas as voltas, boxplot e extremos por curva, inspeção de SAI2/BOT2/LEC17/BOT8.
@@ -504,7 +597,7 @@ as voltas NOR com IsBasicValid=True, desempate por LapNumber: **volta 23, Q3,
 1:27.470, INTERMEDIATE**. IsValidForAnalysis/IsPushLap continuam False. Não foram
 alterados critérios científicos, nem gerados eventos de freio/acelerador do Brasil.
 
-`notebooks/norris_brasil_2026_velocidade_curvas.ipynb` foi executado com sete
+`notebooks/brasil_2026/norris_brasil_2026_velocidade_curvas.ipynb` foi executado com sete
 células de código e duas figuras incorporadas, ambas inspecionadas visualmente.
 Reutiliza o método de Monza: relógio SessionTime validado, nearest até 150 ms
 apenas para cor, X/Y originais dos 15 marcadores. Usa 330 car e 334 pos; 305 pos
@@ -537,7 +630,7 @@ as credenciais nem o token; `.env.local` foi confirmado como ignorado pelo Git.
 
 ## Inspeção visual local: notebook de Leclerc, volta 17
 
-Arquivo: `notebooks/lec_volta17_velocidade_curvas.ipynb`, criado a pedido do
+Arquivo: `notebooks/monza_2026/lec_volta17_velocidade_curvas.ipynb`, criado a pedido do
 usuário em 2026-11-10. Lê os Parquets locais de LEC/lap=17, season=2026,
 round=13, Q, e `data/raw/circuits/season=2026/round=13/circuit.parquet`.
 Inclui tabelas de marcadores/associação temporal e mapa de velocidade com
