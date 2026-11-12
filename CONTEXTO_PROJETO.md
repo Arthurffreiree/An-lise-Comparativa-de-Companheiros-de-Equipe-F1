@@ -1,12 +1,159 @@
 # Contexto e histórico resumido — F1 Analysis
 
-Última atualização: 2026-11-11.
+Última atualização: 2026-11-12.
 
 Este arquivo conserva o contexto de trabalho do TCC para retomadas em outra
 conversa. É um resumo de decisões e resultados, não uma transcrição integral
 do chat. O [README](README.md) documenta o uso; o código define o comportamento
 implementado. Confirme o estado dos arquivos antes de tratar números históricos
 como resultados atuais.
+
+## Etapa 5.3A — concluída e revisada (2026-11-12)
+
+Identificação de complexos operacionais por consenso em
+`processing/corner_complexes/`, com CLI `scripts/process_corner_complexes.py`.
+Implementada pelo Codex e revisada no mesmo dia (subseção abaixo).
+Algoritmo/schema versão 1, mantida porque a etapa ainda não foi publicada;
+nenhuma regra das etapas anteriores foi alterada. Sem coleta, FastF1, cache,
+interpolação, resampling ou Distance.
+
+Método: episódios vêm dos eventos braking/throttle_reduction 4.x; recuperação,
+coasting e overlap fornecem contexto. Redução começa na primeira amostra abaixo
+do pleno (a 4.2 pode iniciá-la em 99%); frenagem, no primeiro Brake=True.
+Fragmentos sem retorno observado ao pleno são encadeados; com invalid/gap, o
+grupo permanece censurado e inelegível, sem afirmar continuidade física. Freio
+somente a pleno não inicia episódio e não rompe pleno. Eventos com tokens de
+exclusão não sustentam decisões.
+Associação: anchor dentro → margem 0,5 s → mínimo complete no episódio vizinho
+com anchor temporalmente mais próximo ao platô, sem empate. Candidatos plausíveis
+só geram conflito quando sustentam associações diferentes. Distância/gap/shared
+e candidate_pool_limited impedem suporte; múltiplos candidatos por si só não.
+Ausência de episódio vira insufficient_data sem pleno sustentado entre um
+episódio censurado e o anchor, ou com anchor entre um trecho car invalid e o
+próximo episódio elegível. Deslocamento com sinal anchor→episódio e distâncias
+aos episódios vizinhos ficam persistidos.
+
+Pleno: throttle válido ≥95%, ≥3 amostras, duração observada ≥0,75 s e gap ≤1 s.
+Quedas rasas rompem a sequência; contrafactual diagnóstico preserva os gaps de
+aquisição. Invalid nunca vira pleno. Todas as sequências ficam persistidas.
+Evidência assimétrica por volta: pleno sustentado válido basta para separate,
+mesmo com defeito em outro trecho; join exige mesmo episódio ou cobertura integral
+sem intermediário censurado; senão, abstenção. Voto por piloto usa a mediana das
+durações efetivas das voltas decididas; consenso exige ≥3 pilotos, >2/3
+separate, <1/3 join, igualdades ambiguous.
+Marcadores: maioria estrita das voltas por piloto, depois mesmos limites.
+Passagens não são apagadas/fundidas; pontes ligam os participantes dos dois lados.
+insufficient_evidence não é pulado; intermitente sem suporte admite ponte provisória.
+Fechamento último→primeiro not_evaluated; os grupos das extremidades são provisórios.
+
+Produtos persistidos em `data/processed/corner_complexes/season=2026/round=R/Q/`:
+marker_states, boundary_observations, driver_boundary_votes, boundary_consensus,
+corner_complexes (Parquet) e processing.json (hashes, parâmetros, episódios,
+associações, rejeições, fontes e auditoria). Valores atuais, após a revisão:
+- Monza/R13: 96 voltas/22 pilotos; 11 marcadores, 13 fronteiras (2 pontes + wrap),
+  1.152 observações e 286 votos de piloto. Grupos T1/T2, T4/T5, T6, T7, T8/T9, T11;
+  passagens T3/T10. T1/T2 e T11 provisórios somente pelo fechamento não avaliado.
+  Associações: 784 associated, 74 insufficient_data, 197 sem episódio, 1 ambiguous.
+  617 episódios (575 elegíveis), 47 sem marcador.
+- Austrália/R1: 101 voltas/19 pilotos; 14 marcadores, 16 fronteiras (2 pontes + wrap),
+  1.515 observações e 304 votos. Grupos T1/T2, T3/T4, T6, T9/T10, T11, T12, T13/T14;
+  passagens T5/T7/T8. Primeiro/último provisórios pelo fechamento.
+  Associações: 1.045 associated, 85 insufficient_data, 273 sem episódio, 11 ambiguous.
+  817 episódios (777 elegíveis), 70 sem marcador.
+- Interlagos/R20: zero push laps; cinco saídas vazias tipadas, success.
+Todas as fronteiras estruturais têm decisão no padrão. Adjacências de passagens
+são diagnósticas; Monza T10→T11 tem só 2 pilotos (insufficient_support).
+Tabelas integrais com todos os votos, taxas e medianas no README e notebook.
+
+Qualidade e divergências verificadas (persistido):
+- Nas 15 voltas congeladas de Roggia, T4 e T5 ficam insufficient_data e T4→T5
+  se abstém; COL não vota na T5 (suas voltas elegíveis eram todas congeladas).
+- COL17/Austrália: pleno T12→T13 de 1,48 s/6 amostras inclui freio observado sem
+  interrompê-lo. T12 se mantém unidade própria, mesmo com técnica sem frenagem.
+- T2/Austrália: 18/19 pilotos sustentam intervenção; T5: 4/19, portanto passagem.
+  Frequência exploratória por volta não equivale a consenso por piloto.
+- T9/Monza: fallback não força um mínimo mais próximo de T8. LEC17: mínimo
+  57,856 s, T8 57,756, T9 59,136, fim do episódio 58,495; margem de 0,5 s não cobre.
+  A divergência exploratória é preservada, sem recalibrar para reproduzir a pista.
+- 67 voltas votam separate por pleno sustentado apesar de gap/inválido em outro
+  trecho. 20 ausências após censura seguem passagens por terem pleno sustentado
+  antes do anchor (T3/T10 Monza; T2/T5/T7/T8 Austrália).
+
+### Revisão independente e correções (2026-11-12)
+
+Revisão da entrega do Codex com recontagem fora do pacote: pleno de todas as
+observações no raw, votos, consenso, estados e grupos conferiram, assim como skip
+e force determinístico. Três problemas foram corrigidos em `episodes.py`,
+`intervention_matching.py`, `full_throttle.py`, `consensus.py`, `analysis.py` e
+nos schemas, conforme análise aprovada pelo usuário (com parecer do GPT):
+1. Episódio iniciado ainda a pleno: a redução 4.2 começa logo após o máximo; com
+   throttle 99% na reta, o episódio da Parabolica do HAM11 engolia 10,7 s de
+   pleno, associava T10 à Parabolica e criava join falso em T10→T11 (que deixava
+   essa adjacência ambiguous). Agora a redução começa na primeira amostra <95% e
+   a frenagem no primeiro Brake=True. Em 1.329 frenagens reais, 140 começam com uma
+   amostra de transição a pleno (já contada no pleno medido) e só 5 com 2–3.
+2. Ausência após dado censurado contava como passagem: T5 de Roggia em
+   COL2/5/8/14 e GAS2 (posições congelam e depois se atrasam; salto de ~62 m em
+   0,22 s em COL2) e BOR2 T11 (gap corta a recuperação; anchor a 87%). Agora:
+   censored_episode_without_sustained_return e anchor_after_invalid_car_data.
+3. Qualquer gap/inválido no intervalo descartava a volta, mesmo com pleno válido
+   (67 de 68 casos). Agora a evidência é assimétrica (Método acima).
+Também passaram a ser persistidos EpisodeOffsetSeconds e vizinhos,
+IneligibleIntermediateEpisodeIds e o pleno inicial aparado dos episódios.
+
+Antes/depois (versão anterior copiada fora de data, temporária): grupos e
+passagens idênticos; nenhum consenso estrutural mudou. Mudaram T10→T11/Monza
+(ambiguous → insufficient_support), T2→T3/Austrália (18 → 19 pilotos), 80
+decisões por volta (67 abstenções → separate; HAM8 T6→T7 join 0,60 s → separate
+3,20 s; join falso HAM11 T10→T11 → sem intervenção; 11 sem intervenção →
+insufficient_data) e medianas (ex.: ponte T4→T6/Austrália 6,76 → 6,08 s).
+79 episódios tiveram pleno inicial aparado (14 com ≥0,75 s; máximo 10,72 s);
+as contagens de episódios não mudaram.
+
+Conferências da revisão, não persistidas em data:
+- Recontagem independente: 2.667 decisões por volta, 1.048 durações, coberturas,
+  freios, votos, estados e grupos iguais aos persistidos. Nenhum episódio elegível
+  começa em pleno sem freio; nenhuma união no mesmo episódio tem pleno ≥0,75 s
+  entre os anchors (antes, 1); nenhum sem intervenção tem throttle ≤85% a ±0,5 s.
+- Cópia temporária dos dados: force gerou os 10 Parquets idênticos byte a byte.
+  Margem exata 0,25/0,75 s: mesmos grupos nos dois circuitos; só T2/Austrália muda
+  de estado (intermitente 9/19 em 0,25 s; 18/19 em 0,5; 19/19 em 0,75), sempre no
+  grupo T1/T2. Monza T9 vai de 20/22 a 21/22 em 0,75 s; T10 continua passagem.
+- Dados reais: a mudança de código invalidou os recibos sem force; nova execução
+  fez skip nos três rounds. Na cópia, Interlagos regravou porque o caminho
+  absoluto entra no fingerprint por uma mensagem de erro (cosmético).
+
+Somente no notebook: sensibilidade 0,25/0,50/0,75/1/1,25/1,50 s, piso 3 e 1,
+limites de consenso, estados de marcadores e margem em primeira ordem (reproduz
+exatamente o persistido em 0,5 s; em 0,25 s estima T2 7/19 por não refazer o
+fallback por mínimo). Estrutura estável até 1,25 s; em 1,5 s T12→T13/Austrália
+fica ambiguous (10/19 separate, 52,63%; exploração ~47%). Monza mantém estrutura
+em toda a faixa; adjacência diagnóstica T9→T10 fica ambiguous em 0,25/0,50 s.
+Ignorar quedas rasas não mudou votos/consensos; reaplicar a regra antiga de
+cobertura só reduz pilotos/voltas elegíveis. Mudanças de estado que exigissem
+novas pontes necessitariam nova execução.
+
+Notebook comparativo `notebooks/step_5_3a_corner_complexes.ipynb`: reexecutado
+após a revisão (14 células de código, 7 figuras inspecionadas, sem erros). Confere
+proveniência, agregação, 1.172 sequências e 1.434 episódios no raw (848 iniciados
+por freio), 7 ligações via mínimo, 67 separações com defeito em outro trecho e o
+início dos episódios. Snapshot confirmou 272 arquivos raw/processed intactos
+durante a execução. Nenhuma suíte de testes foi criada; Ruff check/format passou.
+
+Idempotência na entrega do Codex, em cópias temporárias: alteração de parâmetro e
+de recibo-fonte invalidou; saída corrompida foi regenerada. Ausência/corrupção de
+circuito produz partial com saídas vazias tipadas; qualidade car stale causa
+abstenção; identidades inválidas/duplicadas são rejeitadas com registro.
+Fingerprints incluem fontes, recibos, implementação 5.3A e helpers reutilizados.
+
+Pendências de baixa prioridade (não são ordens): consolidar as constantes de
+versão (parameters.py, analysis.py e b"1" em observation_schema.py); retirar o
+caminho absoluto do fingerprint de fontes ausentes; candidate_pool_limited e o
+teste de entorno ±0,5 s continuam bloqueando anchors de forma conservadora.
+README atualizado. Implementação do Codex e correções da revisão versionadas
+juntas no commit `5.3A: corner complexes + review fixes`. Próxima atividade:
+generalização em Austin/COTA e Suzuka, antes da 5.3B. Não foram implementadas
+delimitação física ou tipologia.
 
 ## Organização dos notebooks (2026-11-11)
 
@@ -99,7 +246,8 @@ registrar tentativas. Cada notebook preservou os 254 arquivos durante execução
 Os 200 arquivos preexistentes protegidos (dados de outros GPs, src/scripts e
 notebooks anteriores) mantiveram hash/mtime. Snapshot temporário fora do projeto.
 Ruff check/format aprovados nos quatro notebooks; nenhuma suíte foi criada.
-README atualizado. Sem commit; sem implementação da 5.1.1 ou 5.3.
+README atualizado. Versionado no commit `notebooks migration`; sem implementação
+da 5.1.1 ou 5.3.
 
 ## Etapa 5.2 — encerrada em 2026-11-11
 

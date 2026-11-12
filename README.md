@@ -12,6 +12,9 @@ A Etapa 5.1 acrescenta âncoras observadas dos marcadores de curvas nas push lap
 com correspondência ordenada, auditoria e notebook próprio de validação.
 A Etapa 5.2 acrescenta mínimos locais de Speed, proeminência e contexto de eventos,
 com diagnóstico espacial no notebook, sem definir regiões de curva.
+A Etapa 5.3A identifica complexos operacionais por consenso entre pilotos,
+preserva passagens sem intervenção e mantém fronteiras inconclusivas explícitas.
+A delimitação física das regiões (5.3B) permanece futura.
 
 Para retomar o desenvolvimento em outra conversa do Codex, consulte
 [CONTEXTO_PROJETO.md](CONTEXTO_PROJETO.md), com decisões, histórico resumido e
@@ -149,9 +152,12 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   ├── processed/laps/             # voltas de Q com flags e motivos
 │   ├── processed/events/           # freio e acelerador, com metadados próprios
 │   ├── processed/corner_mapping/   # âncoras dos marcadores e auditoria espacial
+│   ├── processed/speed_minima/     # mínimos observados, proeminência e contexto
+│   ├── processed/corner_complexes/ # estados, evidências, votos e grupos da 5.3A
 │   └── features/                   # reservado para etapas futuras
 ├── logs/                           # criado automaticamente, ignorado pelo Git
 ├── notebooks/
+│   ├── step_5_3a_corner_complexes.ipynb  # comparação entre circuitos
 │   ├── australia_2026/
 │   │   ├── australia_2026_collection_selection.ipynb
 │   │   ├── australia_2026_step_4_events.ipynb
@@ -181,6 +187,8 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   │   ├── qualifying_laps.py
 │   │   ├── cli.py
 │   │   ├── corner_mapping/         # marker_matching.py, pipeline.py e cli.py
+│   │   ├── speed_minima/           # detecção, contexto, pipeline e CLI
+│   │   ├── corner_complexes/       # episódios, pleno, associação e consenso
 │   │   └── telemetry/
 │   │       ├── temporal_validation.py
 │   │       ├── braking_events.py
@@ -202,7 +210,9 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   ├── collect_push_telemetry.py
 │   ├── process_telemetry_events.py
 │   ├── process_throttle_events.py
-│   └── map_corner_anchors.py
+│   ├── map_corner_anchors.py
+│   ├── process_speed_minima.py
+│   └── process_corner_complexes.py
 ├── .gitignore
 ├── .python-version
 ├── README.md
@@ -1919,7 +1929,8 @@ schema. Platôs não ganham instante fictício; dispersões não são limites f�
 Censura, cobertura insuficiente ou |Δcar–pos| >150 ms deixam distância nula.
 Distância percorrida não é calculada. Notebook executado e figuras inspecionadas.
 Futuras comparações entre companheiros devem reportar voltas/regiões utilizáveis
-por piloto. Regiões são provisórias; a Etapa 5.3 não foi iniciada.
+por piloto. Essa validação da 5.2 não delimita regiões; a 5.3A descrita abaixo
+acrescenta os grupos operacionais, ainda sem entrada/saída física.
 
 ## Validação completa — Austrália 2026, Q
 
@@ -1996,7 +2007,315 @@ em Monza não se repete em Albert Park. A sensibilidade não recalcula confirma�
 o limiar permanece operacional e precisa de reavaliação por circuito.
 Nenhuma dessas contagens define curva, causa física ou estilo de pilotagem.
 Distâncias usam apenas XY observados; cobertura, ciclos e distâncias não ampliam
-schemas. Os dados anteriores foram preservados; 5.1.1/5.3 não foram implementadas.
+schemas. Nessa validação, os dados anteriores foram preservados e não houve
+implementação da 5.1.1 ou da 5.3.
+
+## Etapa 5.3A — complexos operacionais por consenso
+
+Um **complexo operacional** reúne marcadores associados a uma sequência de
+intervenções sem retorno sustentado ao acelerador pleno entre elas. A estrutura
+é comum à sessão e usa um voto por piloto. Ela não classifica a geometria das
+curvas nem determina seus limites físicos. Marcadores normalmente percorridos
+sem episódio próprio permanecem como **passagens sem intervenção detectada**.
+
+O processamento usa somente push laps atuais de `load_push_selection` e os
+artefatos locais de circuito, telemetria, eventos 4.1/4.2, anchors 5.1 e mínimos
+5.2. Não coleta, não acessa FastF1/rede/cache e não executa etapas anteriores.
+Verifica hashes, schemas, versões, seleção, dependências e parâmetros/hash de
+`car_quality` dos recibos. Fonte ausente ou desatualizada gera limitação e
+abstenção; não produz evidência substituta.
+
+### Episódios, correspondência e pleno
+
+Os episódios são montados a partir de `braking` e `throttle_reduction` existentes.
+Uma redução começa na primeira amostra abaixo do limiar de pleno: a 4.2 inicia o
+evento logo após o máximo, inclusive em quedas como 100 → 99% que mantêm o pleno
+por vários segundos. Uma frenagem começa no primeiro `Brake=True` observado, mesmo
+com acelerador ainda pleno, pois é a transição física do pedal. O episódio termina
+na primeira observação válida de pleno após a intervenção. Eventos auxiliares de
+recuperação, coasting e overlap preservam o contexto e os IDs. A ausência de
+recuperação observada entre fragmentos não autoriza ignorar um defeito: o episódio
+censurado continua inelegível quando sua cobertura depende de gap ou trecho
+inválido. Uma redução sem amostra parcial válida conserva o início do evento e
+continua censurada. `processing.json` registra o início original dos eventos e o
+pleno inicial aparado (`LeadingFullThrottleTrimSeconds`).
+
+Um freio cujas amostras estão todas a pleno não cria episódio sozinho. Seus IDs
+continuam auditados, e `Brake=True` não interrompe pleno válido: o contador
+`BrakeSamplesDuringFullThrottle` e as limitações tornam esse caso visível.
+Um mínimo de velocidade com acelerador pleno também não cria intervenção.
+
+A associação ao marcador respeita esta ordem: anchor dentro do episódio;
+episódio a até 0,5 s; mínimo `complete` dentro de episódio vizinho cujo anchor
+temporalmente mais próximo seja aquele marcador, sem empate. A proximidade usa
+o intervalo observado do platô, sem inventar um instante único. Um episódio pode
+receber vários marcadores; episódios alternativos para o mesmo marcador tornam
+a associação ambígua. `CandidatePositions` e `PlausibleCandidateCount` participam
+da conferência. `multiple_ordered_candidates` isoladamente não exclui anchors.
+
+Sem associação e com entorno observado utilizável, registra-se
+`no_detected_intervention`. Cobertura insuficiente, eventos excluídos ou censura
+impedindo a correspondência geram `insufficient_data`; conflitos geram
+`ambiguous`. Eventos com `METRIC_EXCLUSION_TOKENS`, anchors distantes, gaps,
+amostras compartilhadas e candidatos truncados não sustentam decisões.
+`MappingStatus=mapped` sozinho não certifica qualidade.
+
+Ausência de dado não é ausência de intervenção. Depois de um episódio censurado,
+a falta de episódio só vira `no_detected_intervention` se houver pleno sustentado
+observado (mesmos limiares do pleno) entre a censura e o anchor; caso contrário,
+`insufficient_data` com `censored_episode_without_sustained_return`. Anchors entre o
+início de um trecho car `invalid` e o próximo episódio elegível também ficam
+insuficientes (`anchor_after_invalid_car_data`): nos congelamentos de Roggia, as
+posições congelam e depois se atrasam, e o anchor da T5 cai depois da passagem real.
+
+Cada associação persiste `EpisodeOffsetSeconds` (negativo antes do início do
+episódio, zero dentro, positivo após o fim) e as distâncias aos episódios
+anterior/posterior, com sua elegibilidade. Isso permite auditar quanto cada estado
+depende da margem de 0,5 s sem refazer o pipeline.
+
+O pleno usa `Throttle >= 95%`, reutilizando o padrão da 4.2. A sequência deve
+conter ao menos três amostras válidas, duração observada de pelo menos 0,75 s
+entre primeiro e último `SessionTime` e nenhum gap interno >1 s. Throttle >100%,
+trechos `invalid` e quedas abaixo do limiar interrompem a sequência. Quedas rasas
+sem evento de redução também interrompem, com contagem e contrafactual diagnóstico
+persistidos. Não há interpolação, resampling ou uso de `Distance`.
+
+Todas as sequências observadas são preservadas, inclusive abaixo dos limiares.
+Isso permite reaplicar duração e piso de amostras sem refazer os eventos.
+Os campos de pleno de `throttle_recovery` fornecem contexto; não substituem essa
+medição entre episódios. Duração observada não é garantia de continuidade física.
+
+### Votos, estados e pontes
+
+Com as duas associações válidas (`EvidenceStatus=eligible`), a decisão da volta
+(`LapDecision`) é assimétrica. Um pleno sustentado válido entre os episódios basta
+para `separate`, mesmo que haja gap, trecho inválido ou episódio intermediário
+censurado em outro ponto do intervalo. `join` exige o mesmo episódio ou cobertura
+integral do intervalo, sem amostra inválida nem intermediário censurado; sem
+isso, a volta se abstém (`insufficient_data` ou `inconclusive`). A decisão é
+reaplicável a outros limiares: com limiar maior, uma volta com gap só continua
+`separate` se seu pleno observado o atingir. Durações de voltas com gap são
+limites inferiores. `inconclusive`, `insufficient_data` e
+`marker_without_intervention` são abstenções, nunca uniões por falta de evidência.
+
+Cada piloto usa a mediana das durações elegíveis das suas voltas e recebe um
+único voto. Antes da mediana, o maior trecho que cumpre o piso de amostras é
+selecionado; se nenhum cumprir, a duração operacional é zero. O maior trecho sem
+esse piso também fica persistido para diagnóstico. Votos com uma única volta
+recebem aviso. Com pelo menos três pilotos elegíveis, taxa de separação **>2/3**
+decide `separate` e **<1/3** decide `join`; igualdades ficam `ambiguous`.
+Menor suporte produz `insufficient_support`.
+
+O estado de cada marcador também equilibra pilotos: um piloto intervém quando
+mais da metade das suas voltas elegíveis têm episódio associado. Os mesmos
+limites entre pilotos produzem `intervention_observed`,
+`no_detected_intervention`, `intermittent_intervention` ou `insufficient_evidence`.
+Assim, uma frequência intermediária no total de voltas não implica estado
+intermitente por consenso.
+
+Marcadores participantes são ligados somente por decisões `join`. Passagens
+permanecem em linhas próprias, e uma fronteira `bridge` compara os participantes
+vizinhos por cima delas. Um marcador `insufficient_evidence` nunca é pulado.
+Intermitentes com fronteira sem suporte admitem uma ponte adicional, conservando
+sua condição provisória. As adjacências originais continuam como diagnósticos;
+`IsStructuralBoundary` identifica as usadas para formar grupos.
+
+Fronteiras indecididas não são convertidas em separações definitivas. Um grupo
+é `confirmed` somente com todas as fronteiras internas e externas decididas;
+os demais são `provisional`. A ligação último→primeiro marcador é
+`not_evaluated`, portanto os grupos junto à linha de chegada continuam
+provisórios quanto a essa fronteira. Não se juntam voltas diferentes.
+
+### Saídas e execução
+
+Partição: `data/processed/corner_complexes/season=YYYY/round=RR/Q/`.
+Algoritmo e schemas da 5.3A: versão 1, com tipos Arrow explícitos inclusive vazios.
+A versão foi mantida na revisão de 2026-11-12 porque a etapa ainda não havia sido
+publicada; o fingerprint de implementação invalidou as saídas anteriores.
+
+| Arquivo | Unidade e conteúdo |
+| --- | --- |
+| `marker_states.parquet` | Marcador; contagens, observações por volta (com deslocamentos anchor→episódio), votos dos pilotos e estado |
+| `boundary_observations.parquet` | Volta × fronteira adjacente/ponte; associações, episódios/eventos, sequências de pleno, cobertura, intermediários censurados, decisão da volta e limitações |
+| `driver_boundary_votes.parquet` | Piloto × fronteira; mediana, dispersão observada, voltas utilizadas e voto |
+| `boundary_consensus.parquet` | Fronteira; suporte, votos, taxa, estado e papel estrutural, incluindo a volta não avaliada |
+| `corner_complexes.parquet` | Complexo, grupo provisório ou passagem; membros, fronteiras e vizinhos |
+| `processing.json` | Proveniência, parâmetros, hashes, episódios, associações, auditoria e resumo |
+
+```powershell
+python scripts/process_corner_complexes.py --season 2026 --round 13
+python scripts/process_corner_complexes.py --season 2026 --round 1
+python scripts/process_corner_complexes.py --season 2026 --round 13 --force
+python scripts/process_corner_complexes.py --season 2026 --all
+```
+
+No Windows, `python` pode ser substituído por `.venv\Scripts\python.exe`.
+`--project-root` seleciona outra raiz; `--all` descobre somente dados locais de Q.
+Interlagos/round 20, sem push laps selecionadas, produz cinco Parquets vazios
+tipados. Ambiguidades de dados não são falhas fatais.
+
+| Parâmetro | Padrão |
+| --- | ---: |
+| `--full-throttle-threshold` | 95 |
+| `--min-full-throttle-duration-seconds` | 0.75 |
+| `--min-full-throttle-samples` | 3 |
+| `--max-gap-seconds` | 1.0 |
+| `--association-margin-seconds` | 0.5 |
+| `--min-eligible-drivers` | 3 |
+| `--join-rate` | 1/3 |
+| `--separate-rate` | 2/3 |
+
+O fingerprint cobre entradas, recibos dependentes, implementações, parâmetros e
+versões das bibliotecas. Entradas e saídas intactas permitem `skipped`; mudança
+relevante invalida automaticamente; `--force` regenera os cinco produtos.
+Raw, seleção, eventos, anchors e mínimos permanecem preservados.
+
+### Validação comparativa e limites
+
+O [notebook comparativo da 5.3A](notebooks/step_5_3a_corner_complexes.ipynb) fica
+na raiz de `notebooks/` porque compara Monza 2026/Q (round 13, 96 push laps) e
+Austrália 2026/Q (round 1, 101 push laps). Lê os resultados persistidos, audita
+proveniência e preservação de raw/processed por snapshot, mostra cobertura,
+fronteiras, passagens, votos, mapas XY e casos de qualidade. A sensibilidade
+reutiliza as funções de voto/consenso do pacote sobre durações persistidas,
+comparando 0,25–1,50 s, piso de amostras e limites de consenso. Abaixo de cerca
+de 0,5 s, o piso de três amostras pode dominar a decisão. O notebook também
+reaplica a regra anterior (qualquer defeito no intervalo abstém) como
+contrafactual e mostra a dependência da margem de associação: distribuição de
+`EpisodeOffsetSeconds` e estados dos marcadores em 0,25/0,50/0,75 s, em primeira
+ordem, a partir dos vizinhos persistidos.
+
+A calibração exploratória anterior usava blocos simplificados de throttle,
+sem descontar defeitos nem usar os eventos 4.x. Ela é referência de plausibilidade,
+não alvo. Em particular, o estado de T5 da Austrália depende dos votos por piloto,
+e T2 pode compartilhar o episódio de T1. Em Monza, um anchor T9 após a recuperação
+não ganha associação por um mínimo cujo anchor mais próximo seja T8: o fallback
+não é permissão para ampliar a margem até reproduzir o traçado conhecido.
+
+### Correções após revisão independente (2026-11-12)
+
+Uma revisão da primeira entrega recontou o pleno no raw e reagregou votos com
+código independente (tudo conferiu) e encontrou três problemas, corrigidos aqui:
+
+1. **Episódio iniciado ainda a pleno.** A 4.2 começa a redução logo após o máximo;
+   com acelerador em 99% na reta, o episódio da Parabolica do HAM11 começava no
+   início da reta e engolia 10,7 s de pleno, associando o T10 à Parabolica.
+   Agora a redução começa na primeira amostra abaixo de 95%.
+2. **Ausência de intervenção após dado censurado.** Em COL2/5/8/14 e GAS2, a T5
+   de Roggia contava como passagem; o voto do COL na T5 era "sem intervenção"
+   apenas com voltas congeladas. Em BOR2, um gap cortava a recuperação da
+   Parabolica e a T11 a 87% de acelerador virava passagem. Agora esses casos são
+   `insufficient_data`.
+3. **Separações válidas descartadas.** Qualquer gap ou amostra inválida no
+   intervalo descartava a volta, mesmo com pleno válido de vários segundos (67
+   voltas, quase todas por gap). Agora o pleno sustentado basta para `separate`.
+
+Antes/depois, com a versão anterior preservada fora de `data/`: grupos e passagens
+idênticos nos dois circuitos; nenhum consenso estrutural mudou. Mudaram a
+adjacência diagnóstica T10→T11 de Monza (`ambiguous` 1/2 → `insufficient_support`,
+2 pilotos), a T2→T3 da Austrália (18 → 19 pilotos) e 80 decisões por volta: 67
+abstenções viraram `separate`; HAM8 T6→T7 foi de `join` (0,60 s) a `separate`
+(3,20 s); o falso `join` do HAM11 em T10→T11 virou `marker_without_intervention`;
+11 voltas `marker_without_intervention` viraram `insufficient_data`. Na T5 de
+Monza, o COL deixa de votar (só tinha voltas congeladas) e a GAS2 sai da
+contagem: 20/20 pilotos sustentam intervenção. Os episódios continuam 617 e 817;
+79 tiveram pleno inicial aparado, 14 deles com 0,75 s ou mais.
+
+### Resultados verificados em 2026-11-12
+
+Os dois rounds terminaram com status `success`. Os quadros incluem todas as
+adjacências, pontes e fechamento. **J/S** são votos de união/separação; a taxa
+usa somente pilotos elegíveis. A mediana é a mediana das durações operacionais
+por piloto. Fronteiras diagnósticas de passagens não formam complexos.
+
+**Monza**
+
+| Fronteira | Tipo / papel | J/S | Elegíveis | Separação | Pleno mediano (s) | Estado |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| T1→T2 | adjacent / estrutural | 22/0 | 22 | 0.00% | 0.000 | join |
+| T2→T3 | adjacent / diagnóstico | 0/0 | 0 | — | — | insufficient_support |
+| T3→T4 | adjacent / diagnóstico | 0/0 | 0 | — | — | insufficient_support |
+| T4→T5 | adjacent / estrutural | 20/0 | 20 | 0.00% | 0.000 | join |
+| T5→T6 | adjacent / estrutural | 0/20 | 20 | 100.00% | 3.990 | separate |
+| T6→T7 | adjacent / estrutural | 0/22 | 22 | 100.00% | 3.160 | separate |
+| T7→T8 | adjacent / estrutural | 0/22 | 22 | 100.00% | 11.180 | separate |
+| T8→T9 | adjacent / estrutural | 22/0 | 22 | 0.00% | 0.000 | join |
+| T9→T10 | adjacent / diagnóstico | 3/0 | 3 | 0.00% | 0.000 | join |
+| T10→T11 | adjacent / diagnóstico | 0/2 | 2 | 100.00% | 9.360 | insufficient_support |
+| T2→T4 | bridge / estrutural | 0/20 | 20 | 100.00% | 12.610 | separate |
+| T9→T11 | bridge / estrutural | 0/22 | 22 | 100.00% | 11.681 | separate |
+| T11→T1 | wrap / diagnóstico | 0/0 | 0 | — | — | not_evaluated |
+
+**Austrália**
+
+| Fronteira | Tipo / papel | J/S | Elegíveis | Separação | Pleno mediano (s) | Estado |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| T1→T2 | adjacent / estrutural | 19/0 | 19 | 0.00% | 0.000 | join |
+| T2→T3 | adjacent / estrutural | 0/19 | 19 | 100.00% | 5.920 | separate |
+| T3→T4 | adjacent / estrutural | 19/0 | 19 | 0.00% | 0.000 | join |
+| T4→T5 | adjacent / diagnóstico | 0/15 | 15 | 100.00% | 2.039 | separate |
+| T5→T6 | adjacent / diagnóstico | 0/13 | 13 | 100.00% | 3.160 | separate |
+| T6→T7 | adjacent / diagnóstico | 4/0 | 4 | 0.00% | 0.000 | join |
+| T7→T8 | adjacent / diagnóstico | 0/0 | 0 | — | — | insufficient_support |
+| T8→T9 | adjacent / diagnóstico | 0/0 | 0 | — | — | insufficient_support |
+| T9→T10 | adjacent / estrutural | 19/0 | 19 | 0.00% | 0.000 | join |
+| T10→T11 | adjacent / estrutural | 0/19 | 19 | 100.00% | 7.020 | separate |
+| T11→T12 | adjacent / estrutural | 0/19 | 19 | 100.00% | 2.401 | separate |
+| T12→T13 | adjacent / estrutural | 0/19 | 19 | 100.00% | 1.580 | separate |
+| T13→T14 | adjacent / estrutural | 19/0 | 19 | 0.00% | 0.000 | join |
+| T4→T6 | bridge / estrutural | 0/19 | 19 | 100.00% | 6.080 | separate |
+| T6→T9 | bridge / estrutural | 0/19 | 19 | 100.00% | 15.640 | separate |
+| T14→T1 | wrap / diagnóstico | 0/0 | 0 | — | — | not_evaluated |
+
+Monza identificou T1/T2, T4/T5, T6, T7, T8/T9 e T11, preservando T3/T10 como
+passagens. Austrália identificou T1/T2, T3/T4, T6, T9/T10, T11, T12 e T13/T14,
+com T5/T7/T8 como passagens. Primeiro e último grupos permanecem provisórios
+somente pela fronteira de fechamento não avaliada.
+
+Nas 15 voltas congeladas de Roggia, T4 e T5 ficam com `insufficient_data` e
+T4→T5 se abstém. Na Austrália, T12 permanece separada mesmo quando há somente
+alívio; COL17 conserva 1,48 s/6 amostras de pleno T12→T13 apesar do freio
+observado. A T5 tem intervenções em parte das voltas, mas só 4/19 votos por
+intervenção; T2 tem 18/19. Esses estados não afirmam ausência absoluta de
+intervenção nem substituem a geometria.
+
+Associações em Monza: 784 associated, 74 insufficient_data, 197 sem episódio e
+1 ambiguous; na Austrália, 1.045, 85, 273 e 11. Doze associações de Roggia
+recebem `anchor_after_invalid_car_data`; cinco delas (T5 de COL2/5/8/14 e GAS2)
+antes contavam como passagem. `censored_episode_without_sustained_return` retirou
+outras quatro passagens (ANT15 T9/T10, BOR2 T11 e LEC23 T7). As 20 ausências após
+censura com pleno sustentado antes do anchor continuam passagens (T3/T10 de Monza;
+T2/T5/T7/T8 da Austrália). Em 67 voltas, `separate` veio de um pleno sustentado
+válido, apesar de defeito em outro trecho do intervalo.
+
+A estrutura é estável de 0,25 a 1,25 s. Em 1,50 s, T12→T13 fica ambígua
+(10/19 votos de separação), enquanto a estrutura de Monza permanece estável.
+A adjacência diagnóstica T9→T10 de Monza fica ambígua em 0,25/0,50 s; ela não
+é uma fronteira estrutural, pois T10 é passagem. O contrafactual de quedas
+rasas não alterou votos ou consenso, e reaplicar a regra anterior de cobertura
+só reduz pilotos/voltas elegíveis, sem mudar estados. Essas sensibilidades ficam
+no notebook, sem regenerar os eventos ou transformar os limiares em regras universais.
+
+A margem de associação foi reexecutada em cópia temporária dos dados (0,25 e
+0,75 s): grupos e passagens idênticos nos dois circuitos. Só a T2 da Austrália
+muda de estado: intermitente (9/19) em 0,25 s, 18/19 em 0,5 s e 19/19 em 0,75 s,
+sempre participando de T1/T2. Em primeira ordem, o notebook reproduz exatamente o
+persistido em 0,5 s e estima 7/19 em 0,25 s, pois não refaz o fallback por mínimo.
+
+O notebook executa 14 células de código e sete figuras, inspecionadas. A auditoria
+conferiu 1.172 sequências de pleno no raw, 1.434 episódios (848 iniciados por
+freio; nenhum elegível começa em pleno sem freio) e sete ligações por mínimo, e
+preservou os 272 arquivos raw/processed. Uma recontagem independente fora do
+pacote reproduziu todas as 2.667 decisões por volta, 1.048 durações, os votos, os
+estados e os grupos. A mudança de código invalidou os recibos sem `--force`; a
+segunda execução fez skip; `--force` em cópia gerou Parquets idênticos byte a
+byte. Ruff aprovado.
+
+A identificação ainda depende da cobertura, da associação temporal e dos limiares
+operacionais. A auditoria espacial completa 5.1.1 permanece pendente; coordenadas
+não são corrigidas. A próxima validação de generalização é Austin/COTA e Suzuka,
+sem regras próprias para esses circuitos. A 5.3B, tipologia geométrica, features,
+comparações de estilo e Machine Learning não são implementados nesta etapa.
 
 ## Uso por Python
 
