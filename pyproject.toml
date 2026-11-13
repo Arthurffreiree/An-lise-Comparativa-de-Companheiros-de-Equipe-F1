@@ -17,6 +17,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["ruff>=0.12,<1"]
 notebooks = ["matplotlib>=3.9,<4", "ipykernel>=6,<8"]
+ml = ["scikit-learn>=1.5,<2"]
 
 [project.scripts]
 f1-collect = "f1_analysis.cli:main"

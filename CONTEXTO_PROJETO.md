@@ -8,6 +8,112 @@ do chat. O [README](README.md) documenta o uso; o código define o comportamento
 implementado. Confirme o estado dos arquivos antes de tratar números históricos
 como resultados atuais.
 
+## Etapa 7A — categorias de velocidade com K-Means, concluída (2026-11-13)
+
+Implementada a partir do prompt do GPT, com os 7 ajustes da revisão e k=5
+acrescentado à avaliação a pedido do usuário.
+
+- **Código:** `src/f1_analysis/ml/corner_categories/` (parameters, schema,
+  dataset, model, pipeline, cli) e `scripts/train_corner_categories.py`. É o
+  primeiro pacote `ml/`.
+- **Versões:** algoritmo e schema na versão 1.
+- **Dependência nova:** extra `ml = ["scikit-learn>=1.5,<2"]` no `pyproject.toml`.
+  Foi instalado no `.venv` o scikit-learn 1.9.1, que traz o joblib 1.6.0; numpy,
+  pandas e pyarrow não mudaram, e a Etapa 6 continuou com skip.
+
+Decisões:
+- **Unidade:** um registro estrutural da 5.3A por circuito (43 observações), não
+  as passagens.
+- **Feature única:** mediana das medianas por piloto de `AnchorSpeedKmh` (cada
+  piloto com pelo menos 2 passagens); a dispersão é o IQR das medianas. O
+  mínimo associado entra só como descrição.
+- **Cobertura:** 10 passagens e 5 pilotos. Hoje não exclui nenhum registro; o
+  pior tem 14 pilotos e 47 passagens.
+- **Modelo:** K-Means 1D em km/h, **sem scaler** (ajuste 1), com
+  `random_state = 42` e `n_init = 20`. Avalia k = 2, 3, 4 e 5. Os nomes saem da
+  ordem dos centroides (`low`/`medium`/`high`; `medium_low`/`medium_high` para
+  k = 4 ou 5), e `ClusterId` guarda o rótulo original.
+- **Limites aprendidos registrados** (ajuste 2): ~141 e ~220 km/h, relativos a
+  estes quatro circuitos.
+- **`NearBoundary`** (ajuste 3): marca quando a distância ao limite não supera o
+  IQR entre pilotos.
+- **Cruzamento categoria × `RowType`** (ajuste 4): fica no recibo e no notebook.
+- **Modelo persistido em joblib, com hash conferido antes de carregar** (ajuste
+  5).
+- **Fingerprint global** (ajuste 6): todos os `driving_features` da temporada,
+  parâmetros e versões das bibliotecas.
+- **Nomes para k ≠ 3** (ajuste 7): previstos.
+- **Fontes indisponíveis ou desatualizadas:** status `partial`, sem treino nem
+  modelo.
+
+Persistido em `data/processed/corner_categories/season=2026/Q/`
+(`corner_categories.parquet`, `kmeans_model.joblib`, `processing.json`):
+
+| k | Silhouette | Inércia | Tamanhos | Centroides (km/h) |
+| --- | ---: | ---: | --- | --- |
+| 2 | 0,652 | 44.448 | 18/25 | 115/238 |
+| 3 (escolhido) | 0,635 | 17.016 | 13/13/17 | 98/184/257 |
+| 4 | 0,598 | 9.425 | 13/9/10/11 | 98/172/224/269 |
+| 5 | 0,594 | 6.136 | 12/6/8/11/6 | 96/154/199/242/283 |
+
+Por que k=3:
+- **k=2** separa só lento e rápido, juntando Monza T1/T2 (71 km/h) com Suzuka
+  T13/T14 (168 km/h).
+- **k=3** tem silhouette próximo do máximo, grupos equilibrados e o limite
+  inferior no maior vazio da distribuição (127–150 km/h).
+- **k=4 e k=5** cortam faixas contínuas; o k=5 cria uma classe de 6 registros,
+  todos passagens.
+
+Resultado:
+- **Categorias:** baixa com 13 registros (71–127 km/h), média com 13 (150–217) e
+  alta com 17 (225–298).
+- **Por circuito** (baixa/média/alta): Austin 6/2/8, Austrália 3/3/4, Monza
+  2/4/2, Suzuka 2/4/3. Interlagos não tem registros.
+- **Passagens:** as 14 do tipo `passage` estão todas na alta. A alta tem só 3
+  complexos com intervenção recorrente: Austrália T9/T10, Austin T5/T6 e Austin
+  T17.
+- **Perto da fronteira:** Austrália T12 (217 km/h), Suzuka T18 (225) e Austin
+  T5/T6 (230).
+
+Conferências não persistidas (scripts e cópia temporários):
+- **Recontagem independente fora do pacote:** sem `f1_analysis` nem o
+  scikit-learn, com o ótimo exato do K-Means 1D por busca exaustiva. Inércia,
+  silhouette, tamanhos, centroides, cobertura, velocidades e categorias de k = 2
+  a 5 bateram, sem divergência. O scikit-learn achou o ótimo global.
+- **Cópia:**
+  - a primeira execução reproduziu Parquet e modelo byte a byte;
+  - sem mudança, fez skip, e `--force` gerou os mesmos arquivos;
+  - modelo corrompido ou Parquet apagado foram regenerados idênticos;
+  - k=5 regenerou, e k=3 restaurou o original;
+  - uma saída da Etapa 6 alterada gerou `partial` sem modelo (27 registros
+    `not_trained`), e a restauração voltou ao idêntico.
+- **Dados reais:** rodar de novo fez skip. Fora de `corner_categories`, nenhum
+  arquivo de `data/` mudou.
+- **Ruff:** aprovado.
+
+Somente no notebook `notebooks/step_7a_kmeans_corner_categories.ipynb` (12
+células de código, 3 figuras inspecionadas, sem erros):
+- **Diagnóstico de agregação:** com a mediana de todas as passagens no lugar da
+  mediana das medianas, a velocidade muda no máximo 2,5 km/h e nenhuma categoria
+  muda.
+- **Preparação para a 7B:** baixa e média têm ~1.060–1.090 passagens com features
+  de intervenção cada. A alta tem 226, das quais 191 vêm de Austrália T9/T10,
+  Austin T5/T6 e Austin T17.
+
+Limitações:
+- a velocidade no anchor não é velocidade de apex e, em complexos, é o menor
+  valor entre os marcadores;
+- as categorias são relativas aos quatro circuitos; um circuito novo pode mudar
+  centroides e limites;
+- a categoria alta é quase toda de passagens sem intervenção;
+- três registros ficam perto da fronteira;
+- não há validação contra uma classificação oficial de curvas.
+
+Pendências (não são ordens): a Etapa 7B (GMM), com a categoria de velocidade
+como contexto, ligada pela chave `Season`/`Round`/`Session`/`ComplexId`, e
+cautela com a categoria alta. README atualizado. Versionado no commit
+`7A: K-Means corner speed categories`.
+
 ## Etapa 6 — features de pilotagem por passagem, concluída (2026-11-12)
 
 Implementada a partir do prompt do GPT, com os 8 ajustes da revisão e dois
@@ -1045,6 +1151,10 @@ existentes não foram alterados.
     redução de velocidade, trocar o mínimo da janela local pela velocidade no anchor,
     usar `BrakeObserved` em três estados por passagem (taxa só agregada), deixar o
     alívio só sem freio e a duração operacional só como contexto.
+18. Em 2026-11-13, a Etapa 7A categorizou os 43 registros por velocidade com
+    K-Means 1D (k=3 escolhido entre 2 e 5, por interpretação e silhouette próximo
+    do máximo), sem scaler, com limites aprendidos e marcação de fronteira. O
+    scikit-learn entrou como extra `ml`.
 
 ## Estado implementado
 

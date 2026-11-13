@@ -7,7 +7,8 @@ de desempenho entre companheiros será uma aplicação secundária, com avaliaç
 de incerteza. Esta versão implementa coleta, armazenamento, cache, preparação
 local das voltas de classificação, coleta seletiva de telemetria e **validação
 temporal e detecção de eventos de frenagem e acelerador nas amostras originais**.
-Perfis de pilotagem e Machine Learning (Etapa 7) permanecem etapas futuras.
+A Etapa 7A categoriza os complexos por velocidade com K-Means; os padrões de
+pilotagem com GMM (Etapa 7B) permanecem etapa futura.
 A Etapa 5.1 acrescenta âncoras observadas dos marcadores de curvas nas push laps,
 com correspondência ordenada, auditoria e notebook próprio de validação.
 A Etapa 5.2 acrescenta mínimos locais de Speed, proeminência e contexto de eventos,
@@ -62,7 +63,8 @@ python -m pip install -e .
 
 O layout `src/` requer a instalação do pacote; não é necessário configurar PYTHONPATH.
 Opcionalmente, instale o Ruff para verificar imports e formatação com
-`python -m pip install -e ".[dev]"`.
+`python -m pip install -e ".[dev]"`. A Etapa 7 (aprendizado de máquina) usa o
+scikit-learn, instalado com `python -m pip install -e ".[ml]"`.
 
 Dependências diretas:
 
@@ -73,6 +75,7 @@ Dependências diretas:
 | pyarrow `>=18,<24` | Leitura e escrita de Parquet |
 | Ruff, extra `dev` | Verificação de imports, estilo e formatação |
 | Matplotlib e ipykernel, extra `notebooks` | Gráficos e execução dos notebooks de inspeção |
+| scikit-learn `>=1.5,<2`, extra `ml` | K-Means da Etapa 7A (e GMM da 7B); traz o joblib para persistir o modelo |
 
 As faixas estão no `pyproject.toml`; não há arquivo de lock de dependências
 transitivas. Os metadados de cada sessão registram a versão do FastF1 usada na coleta.
@@ -168,6 +171,7 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   ├── processed/complex_regions/  # passagens por volta e janelas da 5.3B
 │   ├── processed/complex_associations/  # eventos e mínimos por passagem (5.4)
 │   ├── processed/driving_features/ # features de pilotagem por passagem (6)
+│   ├── processed/corner_categories/ # categorias de velocidade e modelo K-Means (7A)
 │   └── features/                   # reservado para etapas futuras
 ├── logs/                           # criado automaticamente, ignorado pelo Git
 ├── notebooks/
@@ -176,6 +180,7 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   ├── step_5_3b_complex_regions.ipynb  # passagens e janelas por volta
 │   ├── step_5_4_complex_associations.ipynb  # eventos e mínimos por passagem
 │   ├── step_6_driving_features.ipynb  # features, cobertura e companheiros
+│   ├── step_7a_kmeans_corner_categories.ipynb  # escolha de k e categorias
 │   ├── australia_2026/
 │   │   ├── australia_2026_collection_selection.ipynb
 │   │   ├── australia_2026_step_4_events.ipynb
@@ -219,6 +224,7 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   │       ├── throttle_events.py
 │   │       ├── throttle_pipeline.py
 │   │       └── throttle_cli.py
+│   ├── ml/corner_categories/       # dataset, K-Means 1D, pipeline e CLI da 7A
 │   ├── config/settings.py
 │   └── utils/
 │       ├── paths.py
@@ -236,7 +242,8 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   ├── process_corner_complexes.py
 │   ├── process_complex_regions.py
 │   ├── process_complex_associations.py
-│   └── process_driving_features.py
+│   ├── process_driving_features.py
+│   └── train_corner_categories.py
 ├── .gitignore
 ├── .python-version
 ├── README.md
@@ -3054,6 +3061,145 @@ Validação, sem gravar em `data/`:
   ao companheiro decidida na Etapa 7. `LiftMinThrottlePct` e
   `BrakeDurationSeconds` são condicionais e não devem ser preenchidas com zero.
   `OperationalDurationSeconds` não entra automaticamente.
+
+## Etapa 7A — categorias de velocidade dos complexos com K-Means
+
+A 7A agrupa os registros estruturais da 5.3A (complexos, grupos provisórios e
+passagens) pela velocidade. O objetivo é dar contexto aos padrões de pilotagem
+que o GMM vai estudar na 7B. As categorias são **operacionais e relativas aos
+circuitos usados**: não medem raio, curvatura, downforce nem dificuldade.
+
+### Dataset e modelo
+
+- **Unidade:** um registro estrutural por circuito, com uma categoria para todos
+  os pilotos e voltas. São 43 observações, não as 4.085 passagens.
+- **Feature única:** `RepresentativeAnchorSpeedKmh`.
+  - Para cada piloto, a mediana de `AnchorSpeedKmh` (Etapa 6) no registro, se ele
+    tiver pelo menos 2 passagens.
+  - Depois, a mediana dessas medianas, para que pilotos com mais voltas não
+    dominem.
+  - A dispersão é o IQR das medianas dos pilotos. O mínimo associado entra só
+    como descrição.
+- **Cobertura:** pelo menos 10 passagens e 5 pilotos válidos. Abaixo disso, o
+  registro continua no produto como `insufficient_data`, sem cluster. Hoje os 43
+  registros passam; o pior tem 14 pilotos e 47 passagens.
+- **Modelo:** `sklearn.cluster.KMeans` em 1D, direto em km/h, sem scaler (em 1D a
+  padronização não muda nenhuma atribuição). Usa `random_state = 42` e
+  `n_init = 20` e avalia k = 2, 3, 4 e 5 com inércia, silhouette, tamanhos,
+  centroides e faixas.
+- **Nomes:** saem da ordem dos centroides depois do treino. `ClusterId` guarda o
+  rótulo original e `SpeedRank`/`SpeedCategory` a posição: `low`, `medium` e
+  `high` com k=3; para k=4 e k=5, também `medium_low` e `medium_high`.
+- **Fronteira:** os limites entre categorias são os pontos médios entre
+  centroides. `NearBoundary` marca o registro cuja distância ao limite mais
+  próximo não supera a dispersão entre pilotos.
+
+### Escolha de k
+
+| k | Silhouette | Inércia | Tamanhos | Centroides (km/h) | Limites (km/h) |
+| --- | ---: | ---: | --- | --- | --- |
+| 2 | 0,652 | 44.448 | 18 / 25 | 115 / 238 | 177 |
+| **3** | **0,635** | **17.016** | **13 / 13 / 17** | **98 / 184 / 257** | **141 / 220** |
+| 4 | 0,598 | 9.425 | 13 / 9 / 10 / 11 | 98 / 172 / 224 / 269 | 135 / 198 / 247 |
+| 5 | 0,594 | 6.136 | 12 / 6 / 8 / 11 / 6 | 96 / 154 / 199 / 242 / 283 | 125 / 177 / 221 / 262 |
+
+O escolhido foi k=3:
+
+- **k=2** tem o maior silhouette, mas só separa lento de rápido. Junta Monza
+  T1/T2 (71 km/h) com Suzuka T13/T14 (168 km/h).
+- **k=3** perde pouco silhouette, forma grupos equilibrados, põe o limite
+  inferior no maior vazio da distribuição (nenhum registro entre 127 e 150 km/h)
+  e dá três categorias interpretáveis.
+- **k=4 e k=5** cortam faixas contínuas. O k=5 cria uma classe de 6 registros
+  acima de 262 km/h, toda de passagens.
+
+### Resultados verificados em 2026-11-13
+
+| Categoria | Centroide | Registros | Faixa | Exemplos |
+| --- | ---: | ---: | --- | --- |
+| Baixa | 98 km/h | 13 | 71–127 km/h | Monza T1/T2 e T4/T5, Austin T11 a T15 e T20, Suzuka T10/T11 e T16/T17 |
+| Média | 184 km/h | 13 | 150–217 km/h | Suzuka T3–T7, Monza T6/T7/T8–T9/T11, Austrália T6 e T12 |
+| Alta | 257 km/h | 17 | 225–298 km/h | as 14 passagens, Austrália T9/T10, Austin T5/T6 e T17 |
+
+Os quatro circuitos têm registros nas três categorias (Austin 6/2/8, Austrália
+3/3/4, Monza 2/4/2, Suzuka 2/4/3). Três registros ficam perto da fronteira:
+
+- Austrália T12: 217 km/h;
+- Suzuka T18: 225 km/h;
+- Austin T5/T6: 230 km/h.
+
+Trocar a mediana das medianas pela mediana de todas as passagens muda as
+velocidades em no máximo 2,5 km/h e não altera nenhuma categoria.
+
+Para a 7B, as categorias se ligam às passagens da Etapa 6 por `Season`, `Round`,
+`Session` e `ComplexId`. Baixa e média têm ~1.060–1.090 passagens com features
+de intervenção cada. A alta tem 226, das quais 191 vêm de Austrália T9/T10,
+Austin T5/T6 e Austin T17.
+
+### Saídas e execução
+
+Partição global da temporada: `data/processed/corner_categories/season=2026/Q/`,
+com três arquivos.
+
+- **`corner_categories.parquet`:** uma linha por registro. Traz identidade,
+  `MarkerLabels`, `RowType`, cobertura, velocidade representativa, dispersão,
+  `ClusterId`, `SpeedRank`, `SpeedCategory`, `CentroidKmh`,
+  `BoundaryDistanceKmh`, `NearBoundary` e `ClassificationStatus`.
+- **`kmeans_model.joblib`:** o modelo do k escolhido.
+- **`processing.json`:** versões, parâmetros, a cadeia de hashes, as avaliações
+  de k, centroides, limites, contagens, registros perto da fronteira ou
+  insuficientes, versões das bibliotecas e hashes dos artefatos.
+
+```powershell
+python scripts/train_corner_categories.py --season 2026
+python scripts/train_corner_categories.py --season 2026 --force
+python scripts/train_corner_categories.py --season 2026 --n-clusters 5
+```
+
+A 7A lê todos os `driving_features` da temporada. Cada um precisa ter status
+`success`, saída e schema conferidos e implementação atual. A cadeia segue pelo
+recibo da 5.3B até o `corner_complexes` da 5.3A.
+
+- **Fonte desatualizada:** status `partial`, sem treino nem modelo.
+- **Registros insuficientes para o k escolhido:** status `insufficient_data`.
+
+Há skip por fingerprint (inclui parâmetros e versões do scikit-learn e do
+numpy), `--force` e escrita atômica. O `joblib` é pickle: só se carrega o
+modelo produzido localmente, depois de conferir o hash.
+
+O [notebook da 7A](notebooks/step_7a_kmeans_corner_categories.ipynb) é offline e
+somente leitura, com 12 células de código e 3 figuras inspecionadas. Ele mostra:
+
+- integridade, incluindo hash antes do `joblib.load`, `predict` reproduzindo as
+  categorias e treino nos 43 registros;
+- dataset e distribuição;
+- as partições de k = 2 a 5;
+- categorias, velocidade por registro e tabelas por circuito;
+- passagens sem intervenção, robustez e preparação para a 7B.
+
+Validação, sem gravar em `data/`:
+
+- **Recontagem independente.** Um script fora do pacote, sem importar
+  `f1_analysis` nem o scikit-learn, refez a agregação e encontrou o ótimo exato
+  do K-Means 1D por busca exaustiva. Inércia, silhouette, tamanhos, centroides e
+  categorias de k = 2 a 5 bateram, sem divergência.
+- **Cópia:**
+  - a primeira execução reproduziu Parquet e modelo byte a byte;
+  - sem mudança, fez skip, e `--force` gerou os mesmos arquivos;
+  - modelo corrompido ou Parquet apagado foram regenerados idênticos;
+  - k=5 regenerou, e k=3 restaurou o original;
+  - uma saída da Etapa 6 alterada gerou `partial` sem modelo.
+- **Dados reais.** Rodar de novo fez skip, e nenhum arquivo anterior de `data/`
+  mudou. Ruff aprovado.
+
+**Limitações.**
+
+- A feature é a velocidade perto do marcador, não a velocidade de apex. Em
+  complexos, é o menor valor entre os marcadores.
+- As categorias valem para estes quatro circuitos; um circuito novo pode mudar
+  centroides e limites.
+- A categoria alta é quase toda de passagens sem intervenção.
+- Três registros ficam perto da fronteira.
 
 ## Uso por Python
 
