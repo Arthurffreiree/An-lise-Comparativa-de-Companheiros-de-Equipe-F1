@@ -7,14 +7,16 @@ de desempenho entre companheiros será uma aplicação secundária, com avaliaç
 de incerteza. Esta versão implementa coleta, armazenamento, cache, preparação
 local das voltas de classificação, coleta seletiva de telemetria e **validação
 temporal e detecção de eventos de frenagem e acelerador nas amostras originais**.
-Regiões de curvas, perfis de pilotagem e Machine Learning permanecem etapas futuras.
+Features, perfis de pilotagem e Machine Learning permanecem etapas futuras.
 A Etapa 5.1 acrescenta âncoras observadas dos marcadores de curvas nas push laps,
 com correspondência ordenada, auditoria e notebook próprio de validação.
 A Etapa 5.2 acrescenta mínimos locais de Speed, proeminência e contexto de eventos,
 com diagnóstico espacial no notebook, sem definir regiões de curva.
 A Etapa 5.3A identifica complexos operacionais por consenso entre pilotos,
 preserva passagens sem intervenção e mantém fronteiras inconclusivas explícitas.
-A delimitação física das regiões (5.3B) permanece futura.
+A Etapa 5.3B gera uma passagem por volta em cada região, com janelas observáveis,
+e a 5.4 associa a essas passagens os eventos de freio e acelerador e os mínimos de
+velocidade, com ambiguidades explícitas e qualidade separada da associação.
 
 Para retomar o desenvolvimento em outra conversa do Codex, consulte
 [CONTEXTO_PROJETO.md](CONTEXTO_PROJETO.md), com decisões, histórico resumido e
@@ -162,12 +164,14 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   ├── processed/speed_minima/     # mínimos observados, proeminência e contexto
 │   ├── processed/corner_complexes/ # estados, evidências, votos e grupos da 5.3A
 │   ├── processed/complex_regions/  # passagens por volta e janelas da 5.3B
+│   ├── processed/complex_associations/  # eventos e mínimos por passagem (5.4)
 │   └── features/                   # reservado para etapas futuras
 ├── logs/                           # criado automaticamente, ignorado pelo Git
 ├── notebooks/
 │   ├── step_5_3a_corner_complexes.ipynb  # comparação entre circuitos
 │   ├── step_5_3a_generalization_austin_suzuka.ipynb  # generalização e mapas
 │   ├── step_5_3b_complex_regions.ipynb  # passagens e janelas por volta
+│   ├── step_5_4_complex_associations.ipynb  # eventos e mínimos por passagem
 │   ├── australia_2026/
 │   │   ├── australia_2026_collection_selection.ipynb
 │   │   ├── australia_2026_step_4_events.ipynb
@@ -200,6 +204,7 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   │   ├── speed_minima/           # detecção, contexto, pipeline e CLI
 │   │   ├── corner_complexes/       # episódios, pleno, associação e consenso
 │   │   ├── complex_regions/        # janelas de referência, local e operacional
+│   │   ├── complex_associations/   # junção evento → episódio → passagem e mínimos
 │   │   └── telemetry/
 │   │       ├── temporal_validation.py
 │   │       ├── braking_events.py
@@ -224,7 +229,8 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   ├── map_corner_anchors.py
 │   ├── process_speed_minima.py
 │   ├── process_corner_complexes.py
-│   └── process_complex_regions.py
+│   ├── process_complex_regions.py
+│   └── process_complex_associations.py
 ├── .gitignore
 ├── .python-version
 ├── README.md
@@ -2664,6 +2670,182 @@ Validação, sem gravar em `data/`:
   - os retornos não sustentados seguidos de candidato (2, 19, 4 e 10), como o
     alívio antes da Dunlop em ANT2;
   - os mínimos candidatos, que incluem `weak` e sem classe.
+
+## Etapa 5.4 — associação de eventos e mínimos às passagens
+
+A 5.4 associa às passagens da 5.3B os eventos de frenagem (4.1), os eventos de
+acelerador (4.2) e os mínimos de velocidade (5.2). Não cria detectores, não
+altera complexos, janelas, timestamps, durações ou proeminências e não calcula
+features. Cada observação original recebe um status de associação (`assigned`,
+`ambiguous` ou `unassigned`), um método e um motivo. A qualidade fica em campos
+próprios.
+
+### Eventos
+
+As regras são aplicadas nesta ordem:
+
+| Situação do evento | Decisão (`AssignmentStatus` / método ou motivo) |
+| --- | --- |
+| Tem `frozen_car_channels` ou `throttle_above_100` (o horário é artefato) | `unassigned` / `excluded_event` |
+| Pertence a um episódio 5.3A ligado a uma única passagem | `assigned` / `via_operational_episode` |
+| Pertence a um episódio reivindicado por dois grupos (Austin) | `ambiguous` / `disputed_episode` |
+| Pertence a um episódio censurado sem passagem | `unassigned` / `ineligible_episode` |
+| Pertence a um episódio elegível sem passagem, contíguo a uma janela operacional | `assigned` / `contiguous_candidate_episode` |
+| Idem, contíguo a duas passagens | `ambiguous` / `contiguous_to_multiple_passages` |
+| Idem, separado por pleno sustentado ou sem cobertura | `unassigned` / `separated_by_sustained_full_throttle` ou `contiguity_not_verifiable` |
+| Fora de episódios e contido em uma única janela operacional | `assigned` / `inside_operational_window` |
+| Fora de episódios e de janelas | `unassigned` / `outside_operational_windows` |
+
+O código também prevê alguns motivos de borda, que não ocorreram nos quatro
+circuitos: `no_operational_window_in_lap`, `missing_5_3a_event_record`,
+`missing_event_interval`, `multiple_operational_windows`,
+`episodes_in_different_passages` e `no_candidate_passage`.
+
+- **Junção.** O caminho é evento → episódio da 5.3A (`EventIds` persistidos no
+  recibo) → passagem da 5.3B (`OperationalEpisodeIds`). A identidade
+  `<EventType>:<EventNumber>` evita colisões entre 4.1 e 4.2. Um evento que toca
+  dois episódios recebe `event_in_multiple_episodes`.
+- **Contiguidade.** Usa a janela operacional mais próxima antes e depois do
+  episódio. Não pode haver pleno sustentado entre eles, pelos limiares da 5.3A
+  (≥95%, ≥0,75 s, ≥3 amostras, gaps ≤1 s), e o trecho precisa estar coberto. É
+  uma regra temporal, não prova de pertencimento físico.
+- **Overlap.** Segue a frenagem relacionada (`RelatedBrakeEventNumber`) quando
+  ela está atribuída. Um overlap sem passagem passa a `via_related_braking`; um
+  overlap em outra passagem fica `ambiguous` (`related_braking_in_other_passage`).
+- **Freio só com acelerador pleno.** Os freios que a 5.3A identifica nessa
+  condição nunca iniciam episódio. Na 5.4 recebem a limitação
+  `braking_only_at_full_throttle`, e a passagem recebe
+  `braking_only_at_full_throttle_present`. Status e elegibilidade não mudam.
+
+Nada é desempatado por ordem, rótulo, número de marcadores ou ponto médio.
+
+### Mínimos
+
+| Posição do platô (`PlateauStartSessionTimeSeconds`) | Decisão |
+| --- | --- |
+| Uma janela operacional | `assigned` / `inside_operational_window` |
+| Duas janelas operacionais | `ambiguous` / `multiple_operational_windows` |
+| Janela local (anchors ±1 s) de passagem `not_detected` ou `shared_with_neighbor` | `assigned` / `inside_local_window` |
+| Janela local de passagem `insufficient_data` | `unassigned` / `intervention_undetermined_passage`, com a passagem candidata |
+| Fora de janelas | `unassigned` / `outside_windows` |
+
+A classe de proeminência não é exigida, e os mínimos `weak`, sem classe e
+`incomplete` ficam preservados. O contexto de ±3 s da 5.2 não é usado como prova
+de pertencimento. Em passagens `insufficient_data`, a janela local vem de anchors
+possivelmente comprometidos, e a passagem não pode virar "sem intervenção". Por
+isso o mínimo não é atribuído, e a passagem recebe
+`minima_in_undetermined_local_window`.
+
+### Associação e qualidade
+
+- `EventEligible`: evento não excluído e `complete`.
+- `MinimumEligible`: mínimo `complete`.
+- A elegibilidade é independente do status de associação. Um evento pode estar
+  `assigned` e não ser elegível.
+- A passagem traz `PassageQualityStatus` e `InterventionStatus` da 5.3B. Lista
+  vazia significa nada atribuído. `insufficient_data` significa informação
+  ausente, e as listas `Ambiguous*` guardam candidatos sem decisão.
+
+### Saídas e execução
+
+Partição: `data/processed/complex_associations/season=YYYY/round=RR/Q/`.
+
+| Arquivo | Uma linha por | Conteúdo |
+| --- | --- | --- |
+| `event_assignments.parquet` | evento 4.1/4.2 das push laps | Identidade (`SourceProduct`, `EventType`, `EventNumber`, `EventId`), status, limitações e brackets originais, `EventExcluded`, `EventEligible`, `EpisodeIds`, `RelatedBrakeEventId` e a atribuição (`AssignedComplexId`, `CandidateComplexIds`, `AssignmentStatus`, `AssignmentMethod`, `AssignmentReason`, `AssignmentLimitations`) |
+| `minimum_assignments.parquet` | mínimo da 5.2 | Valores originais (`MinSpeedKmh`, `ProminenceKmh`, `ProminenceClass`, `MinimumStatus`, platô e limitações), `MinimumEligible` e a atribuição |
+| `passage_associations.parquet` | passagem da 5.3B | Identificação e status herdados, listas por categoria (`BrakingEventIds`, `ThrottleReductionEventIds`, `ThrottleRecoveryEventIds`, `CoastingEventIds`, `BrakeThrottleOverlapEventIds`, `MinimumNumbers`), `AmbiguousEventIds`, `AmbiguousMinimumNumbers`, contagens e `AssociationLimitations` |
+
+O `processing.json` registra:
+
+- versões e parâmetros herdados (a etapa não tem parâmetros próprios);
+- hashes de seleção, telemetrias, fontes, implementação e saídas;
+- contagens por status, tipo, método, motivo e limitação;
+- decisões de contiguidade, disputas e cobertura por piloto e registro;
+- a metodologia.
+
+```powershell
+python scripts/process_complex_associations.py --season 2026 --round 13
+python scripts/process_complex_associations.py --season 2026 --round 13 --force
+python scripts/process_complex_associations.py --season 2026 --all
+```
+
+A etapa só roda com fontes atuais:
+
+- a 5.3B, com mesma seleção, telemetrias, saída, implementação e schema;
+- o recibo da 5.3A referido por ela;
+- os eventos 4.x e os mínimos 5.2 com os hashes que as etapas anteriores consumiram.
+
+Fonte desatualizada gera produtos vazios tipados e status `partial`. Sem push laps
+(Interlagos), os produtos ficam vazios com status `success`. O processamento é
+offline, com skip por fingerprint, regeneração com `--force` e escrita atômica.
+
+### Resultados verificados em 2026-11-12
+
+| | Monza | Austrália | Austin | Suzuka |
+| --- | ---: | ---: | ---: | ---: |
+| Eventos assigned / ambiguous / unassigned | 2.833 / 0 / 198 | 3.592 / 6 / 254 | 3.903 / 128 / 212 | 3.690 / 0 / 1.184 |
+| Eventos atribuídos | 93,5% | 93,3% | 92,0% | 75,7% |
+| Via episódio / contiguidade / janela | 2.829 / 4 / 0 | 3.542 / 50 / 0 | 3.903 / 0 / 0 | 3.679 / 6 / 5 |
+| Excluídos / censurados / fora / separados | 34 / 124 / 32 / 8 | 6 / 152 / 66 / 30 | 8 / 130 / 42 / 32 | 436 / 583 / 147 / 18 |
+| Mínimos assigned / ambiguous / unassigned | 651 / 0 / 628 | 978 / 0 / 481 | 1.042 / 47 / 308 | 931 / 0 / 634 |
+| Mínimos por janela operacional / local | 632 / 19 | 954 / 24 | 947 / 95 | 917 / 14 |
+| Mínimos em janela local de `insufficient_data` | 27 | 66 | 17 | 202 |
+| Freios só a pleno marcados (atribuídos) | 6 (0) | 16 (0) | 10 (0) | 40 (2) |
+
+Conferências pedidas, todas atendidas:
+
+- **Monza.** LEC17 T1/T2 tem `braking:1` e `braking:2`, reduções 1 e 4,
+  recuperações 3 e 5, overlap 2 e os mínimos M4 (83 km/h, `weak`) e M5 (74 km/h,
+  `prominent`) na mesma passagem. HAM5 segue o mesmo padrão. Os 32 eventos com
+  `frozen_car_channels` ficam excluídos, com os tokens preservados. A T4/T5 das
+  voltas congeladas fica `insufficient_data`, sem atribuições, e não vira
+  ausência de frenagem. T3/T10 estão nas 96 voltas.
+- **Austrália.** NOR e PIA têm o mesmo `ComplexId`. Na T9/T10, PIA freia nas 7
+  voltas, e NOR só na volta 2. As 19 passagens observadas sem frenagem têm redução
+  atribuída. Na T12, 10 dos 11 mínimos são `weak`. As 35 passagens com mínimos
+  quase empatados preservam os dois identificadores, como HAM24 na T1/T2
+  (175/175 km/h).
+- **Austin.** Nenhuma das 9 disputas teve atribuição exclusiva: 128 eventos e 47
+  mínimos ficam `ambiguous`, com as duas candidatas, sem dupla contagem.
+- **Suzuka.** Nas 243 passagens com episódios candidatos, 885 eventos vêm de
+  trechos comprometidos (532 censurados e 353 excluídos), 6 entram por
+  contiguidade, como a Dunlop de ANT2, e 4 ficam separados. Em RUS5, T1/T2, T3–T7
+  e T16/T17 seguem utilizáveis ao lado das regiões congeladas. A T15 não tem
+  eventos atribuídos.
+
+O [notebook da 5.4](notebooks/step_5_4_complex_associations.ipynb) é offline e
+somente leitura, com 13 células de código e 9 figuras inspecionadas. Confere as
+dez regras de integridade contra os produtos de origem e traz:
+
+- gráficos temporais que separam episódios, eventos e mínimos (LEC17 e HAM5,
+  NOR14 e PIA16, NOR5 e PIA16 em Austin, ANT2 e RUS5);
+- tabelas de mínimos, cobertura e mapa dos pares prioritários;
+- a prontidão para a etapa 6.
+
+Validação, sem gravar em `data/`:
+
+- **Recontagem independente.** Um script fora do pacote reproduziu as decisões dos
+  16.000 eventos, 5.700 mínimos e 4.085 passagens, inclusive listas, contagens,
+  limitações e elegibilidade, sem divergência.
+- **Cópia dos dados:**
+  - sem mudança, fez skip;
+  - `--force` gerou Parquets idênticos byte a byte;
+  - saída corrompida ou apagada foi regenerada idêntica;
+  - 5.3B ou 4.2 alteradas geraram `partial` vazio.
+- **Dados reais.** `--all` fez skip nos cinco rounds. Fora de
+  `complex_associations`, nenhum arquivo de `data/` mudou. Ruff aprovado.
+
+**Limitações e prontidão para a etapa 6.**
+
+- A janela local é aproximada.
+- Os mínimos de passagens `insufficient_data` não são atribuídos, 94 deles
+  `complete` em Suzuka.
+- `braking_only_at_full_throttle` só marca o evento.
+- Austin T5/T6 e T7–T9 dependem de uma fronteira ambígua da 5.3A. Por causa dela,
+  NOR fica com uma única passagem utilizável nesses registros.
+- A etapa 6 ainda define fórmulas, a regra de comparabilidade (≥2 passagens
+  utilizáveis por piloto) e o uso de ambíguos e limitações.
 
 ## Uso por Python
 

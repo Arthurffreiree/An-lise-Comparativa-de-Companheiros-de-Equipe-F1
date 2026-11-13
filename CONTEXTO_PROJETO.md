@@ -8,6 +8,145 @@ do chat. O [README](README.md) documenta o uso; o código define o comportamento
 implementado. Confirme o estado dos arquivos antes de tratar números históricos
 como resultados atuais.
 
+## Etapa 5.4 — associação de eventos e mínimos às passagens, concluída (2026-11-12)
+
+Implementada a partir do prompt do GPT, com os ajustes A–G da revisão e dois
+refinamentos encontrados na validação. Os produtos de 4.x, 5.2, 5.3A e 5.3B são
+apenas lidos.
+
+- **Código:** `processing/complex_associations/` (parameters, schema, matching,
+  pipeline, cli) e `scripts/process_complex_associations.py`.
+- **Versões e parâmetros:** algoritmo e schema na versão 1, sem parâmetros
+  próprios; os limiares de pleno vêm do recibo da 5.3B, herdados da 5.3A.
+- **Reutilização:** da 5.3B, `_load_dependency`, `_raw_hashes`, `_read`, `_sha` e
+  `_source_root`; da 5.3A, `prepare_car`, `interval_quality` e
+  `sustained_full_throttle_duration`.
+
+Decisões:
+- **Junção como base.** Evento → episódio da 5.3A (`EventIds` e
+  `episode_audit.event_records` do recibo) → passagem da 5.3B
+  (`OperationalEpisodeIds`). A identidade é `<EventType>:<EventNumber>`.
+- **Qualidade antes da associação.** Tokens de exclusão da 4.x levam a
+  `excluded_event`; episódio censurado, a `ineligible_episode`. Ambos ficam
+  `unassigned`.
+- **Candidatos elegíveis:** entram pela contiguidade com a janela operacional mais
+  próxima, sem pleno sustentado entre eles (limiares da 5.3A) e com o trecho
+  coberto. Se forem contíguos a duas passagens, ficam `ambiguous`.
+- **Disputas de Austin:** ficam `ambiguous`, sem desempate; a 5.3A e a 5.3B não
+  dão evidência adicional.
+- **Fora de episódios:** só é atribuído o evento contido em uma única janela
+  operacional. O overlap segue a frenagem relacionada quando ela tem passagem
+  única.
+- **Freio só a pleno (refinamento):** os `full_throttle_braking_events` da 5.3A
+  recebem `braking_only_at_full_throttle`, e a passagem,
+  `braking_only_at_full_throttle_present`. Status e elegibilidade não mudam. São
+  72 eventos; só 2 foram atribuídos (Suzuka, ANT8 e BOT8), dentro de episódios
+  com outra frenagem.
+- **Mínimos (refinamento):** janela operacional única leva a `assigned`; duas, a
+  `ambiguous`. Sem janela operacional, a janela local só vale em passagens
+  `not_detected`/`shared_with_neighbor`. Em `insufficient_data`, o mínimo fica
+  `unassigned/intervention_undetermined_passage`, com a passagem candidata e
+  `minima_in_undetermined_local_window` na passagem.
+  - **Motivo:** a versão anterior aceitava a janela local de qualquer passagem sem
+    janela operacional. Assim atribuía mínimos de trechos congelados, como GAS2 M4
+    (145 km/h) na Roggia. O prompt pede evitar atribuições ancoradas em anchors
+    comprometidos e reserva a janela local às passagens sem intervenção.
+  - **Impacto:** 27/66/17/202 mínimos deixaram de ser atribuídos, dos quais
+    11/13/9/94 `complete`.
+  - **Descartado antes:** um filtro por `LocalCoverageStatus`, que misturava
+    cobertura com associação.
+- **Elegibilidade separada:** `EventEligible` exige evento não excluído e
+  `complete`; `MinimumEligible`, mínimo `complete`.
+- **Fontes:** só roda com a 5.3B atual (seleção, telemetrias, saída, implementação
+  e schema) e com o recibo da 5.3A referido por ela. Eventos 4.x e mínimos 5.2
+  precisam ter os hashes consumidos pelas etapas anteriores. Fonte desatualizada
+  gera produtos vazios tipados e `partial`; sem push laps, o resultado é vazio e
+  `success`.
+
+Persistido em `data/processed/complex_associations/season=2026/round=R/Q/`
+(`event_assignments`, `minimum_assignments`, `passage_associations` e
+`processing.json`):
+
+| | Monza | Austrália | Austin | Suzuka |
+| --- | ---: | ---: | ---: | ---: |
+| Eventos assigned/ambiguous/unassigned | 2.833/0/198 | 3.592/6/254 | 3.903/128/212 | 3.690/0/1.184 |
+| Via episódio / contiguidade / janela | 2.829/4/0 | 3.542/50/0 | 3.903/0/0 | 3.679/6/5 |
+| Excluídos / censurados / fora / separados | 34/124/32/8 | 6/152/66/30 | 8/130/42/32 | 436/583/147/18 |
+| Mínimos assigned/ambiguous/unassigned | 651/0/628 | 978/0/481 | 1.042/47/308 | 931/0/634 |
+| Mínimos por janela operacional / local | 632/19 | 954/24 | 947/95 | 917/14 |
+| Mínimos em janela local de `insufficient_data` | 27 | 66 | 17 | 202 |
+| Freios só a pleno (atribuídos) | 6 (0) | 16 (0) | 10 (0) | 40 (2) |
+
+Interlagos: três produtos vazios tipados, `success`.
+
+Conferências do prompt:
+- **Monza:**
+  - LEC17 T1/T2 tem `braking:1`/`braking:2`, reduções 1/4, recuperações 3/5,
+    overlap 2 e os mínimos M4 (83 km/h, `weak`) e M5 (74 km/h, `prominent`); HAM5
+    segue o mesmo padrão.
+  - Os 32 eventos congelados ficam excluídos, com tokens preservados. A T4/T5 dessas
+    voltas fica `insufficient_data` em 15 passagens, sem atribuições.
+  - T3/T10 aparecem nas 96 voltas.
+- **Austrália:**
+  - NOR e PIA têm o mesmo `ComplexId`. Na T9/T10, PIA freia nas 7 voltas, e NOR só
+    na volta 2.
+  - As 19 passagens observadas sem frenagem têm redução atribuída.
+  - Na T12, 10 de 11 mínimos são `weak`. As 35 passagens com mínimos quase
+    empatados preservam os dois.
+- **Austin:** nenhuma das 9 disputas teve atribuição exclusiva. Os 128 eventos e os
+  47 mínimos ficam ambíguos, sem dupla contagem.
+- **Suzuka:**
+  - Nas 243 passagens com candidatos, 885 eventos vêm de trechos comprometidos (532
+    censurados e 353 excluídos), 6 entram por contiguidade, incluindo a Dunlop de
+    ANT2, e 4 ficam separados.
+  - Em RUS5, T1/T2, T3–T7 e T16/T17 seguem utilizáveis.
+  - A T15 não tem eventos atribuídos.
+
+Conferências não persistidas (scripts e cópia temporários):
+- **Recontagem independente fora do pacote:** sem importar `f1_analysis` e com a
+  contiguidade recalculada no raw. Cobriu 16.000 eventos, 5.700 mínimos e 4.085
+  passagens, inclusive listas, contagens, limitações e elegibilidade, sem
+  divergência.
+- **Cópia de Monza com o código final:**
+  - a primeira execução gerou Parquets idênticos byte a byte aos reais;
+  - sem mudança, fez skip;
+  - `--force` gerou os mesmos arquivos;
+  - saída corrompida ou apagada foi regenerada idêntica;
+  - 5.3B ou 4.2 alteradas geraram `partial` vazio, com o motivo no recibo, e a
+    restauração voltou ao idêntico.
+- **Diff das saídas reais antes e depois dos refinamentos:** só mudaram as
+  limitações dos 72 freios a pleno e as decisões dos mínimos em passagens
+  `insufficient_data`.
+- **Dados reais:** `--all` fez skip nos cinco rounds. Fora de
+  `complex_associations`, nenhum arquivo de `data/` mudou.
+- **Ruff:** check e format aprovados em `src`, `scripts` e `notebooks`. O
+  `format --check .` acusa um bloco de código antigo do README (Monza 2024),
+  anterior a esta etapa.
+
+Somente no notebook `notebooks/step_5_4_complex_associations.ipynb` (13 células de
+código, 9 figuras inspecionadas, sem erros; o snapshot preservou 529 arquivos):
+- as dez regras de integridade, conferidas contra os produtos de origem;
+- gráficos de episódios × eventos × mínimos: LEC17/HAM5, NOR14/PIA16, NOR5/PIA16
+  (Austin) e ANT2/RUS5;
+- cobertura dos pares prioritários: nos complexos, menos de 2 passagens
+  utilizáveis só em Austin (NOR nas T5/T6 e T7–T9, pelas disputas; T17 para todos,
+  exceto NOR);
+- prontidão por feature da etapa 6, só com contagens, sem calcular features.
+
+Limitações:
+- a contiguidade é uma regra temporal, não prova de pertencimento físico;
+- a janela local é aproximada;
+- mínimos em passagens `insufficient_data` não são atribuídos (94 `complete` em
+  Suzuka);
+- `braking_only_at_full_throttle` só marca o evento;
+- Austin T5–T9 depende da fronteira ambígua da 5.3A;
+- Suzuka segue complementar.
+
+Pendências (não são ordens): a etapa 6 (features), que deve decidir o uso dos
+ambíguos e das limitações e aplicar a regra de comparabilidade. As pendências
+anteriores continuam. README atualizado. Versionado no commit
+`5.4: event and minimum associations per passage`.
+
 ## Etapa 5.3B — passagens por volta, concluída (2026-11-12)
 
 Implementada a partir do prompt do GPT, com os ajustes A–G da revisão (o Codex
@@ -774,6 +913,10 @@ existentes não foram alterados.
     entre companheiros só usam regiões em que cada piloto tem pelo menos 2
     passagens utilizáveis. Suzuka entra como circuito complementar, por causa dos
     canais do carro congelados (detalhes na seção da 5.3B).
+16. Em 2026-11-12, a Etapa 5.4 associou eventos e mínimos às passagens da 5.3B
+    pela junção com os episódios da 5.3A, com ambiguidades explícitas (Austin) e
+    qualidade separada da associação. Mínimos de passagens com intervenção
+    indeterminada não são atribuídos; ficam com a passagem como candidata.
 
 ## Estado implementado
 
