@@ -8,6 +8,129 @@ do chat. O [README](README.md) documenta o uso; o código define o comportamento
 implementado. Confirme o estado dos arquivos antes de tratar números históricos
 como resultados atuais.
 
+## Etapa 6 — features de pilotagem por passagem, concluída (2026-11-12)
+
+Implementada a partir do prompt do GPT, com os 8 ajustes da revisão e dois
+refinamentos encontrados na validação. Os produtos das etapas 4.x e 5.x são apenas
+lidos.
+
+- **Código:** `processing/driving_features/` (parameters, schema, extraction,
+  pipeline, cli) e `scripts/process_driving_features.py`.
+- **Versões e parâmetro:** algoritmo e schema na versão 1. O único parâmetro é
+  `max_anchor_speed_delta_seconds` (0,25 s).
+- **Reutilização:**
+  - da 5.3B: `_read`, `_sha`, `_raw_hashes`, `ANCHOR_COLUMNS` e `windows._anchor`
+    (critério de uso do anchor);
+  - da 5.3A: `prepare_car` (máscara de validade);
+  - da 5.4: `_implementation_current`.
+
+Decisões:
+- **Unidade e saída:** uma linha por passagem da 5.3B, com as oito features do
+  prompt, `<Feature>Status` de vocabulário fixo e `Min`/`Max` nas temporais
+  (centro = ponto médio). Também vêm `Team`, os IDs de origem e
+  `FeatureLimitations`. Não há normalização nem preenchimento.
+- **Reaproveitamentos (ajustes 1–3):**
+  - o início vem da janela operacional da 5.3B, sem recalcular a partir dos
+    eventos;
+  - a recuperação final é a que coincide com o `FullThrottleReturn` da 5.3B;
+  - o alívio usa o `ThrottleMinPercent` da 4.2;
+  - a duração da frenagem usa o `BrakeDurationMin/MaxSeconds` da 4.1.
+- **Austin (ajuste 5):** episódio não resolvido (`shared_episode_unresolved` da
+  5.3B) leva a `ambiguous_assignment`. Episódio cedido por passagem é calculado,
+  com `includes_ceded_episode`.
+- **`BrakeObserved`:** True/False/null com motivo, regras do prompt. Os freios
+  `braking_only_at_full_throttle` ficam fora das métricas, em
+  `SuspectBrakingEventIds`.
+- **Busca de frenagem com lado ausente (refinamento 1):** sem um lado da janela de
+  referência (anchor vizinho bloqueado), a busca por frenagem não atribuída usa,
+  nesse lado, o limite da janela local, e a passagem recebe
+  `brake_search_local_window_side`. Sem isso, 14 passagens sem intervenção de
+  Monza (T3/T10 nas voltas congeladas) viravam Unknown.
+- **Velocidade no anchor (refinamento 2):** exige amostra válida em todos os
+  anchors do registro (`partial_anchor_coverage`) e passagem fora de
+  `insufficient_data`. As pontas dos saltos implausíveis de Speed do recibo 4.1
+  também ficam fora.
+  - **Motivo:** na Roggia congelada de Monza, a amostra válida mais próxima do
+    anchor dava 131–183 km/h, contra 104–124 km/h nas voltas normais. Quando
+    faltava um anchor, o menor valor vinha só da saída da chicane.
+  - **Custo:** a cobertura caiu de 757/990/1.316/887 para 715/930/1.283/661. As
+    passagens sem intervenção mantiveram o valor.
+
+Persistido em `data/processed/driving_features/season=2026/round=R/Q/`
+(`driving_features.parquet` e `processing.json`):
+
+| | Monza | Austrália | Austin | Suzuka |
+| --- | ---: | ---: | ---: | ---: |
+| Passagens (push laps) | 768 (96) | 1.010 (101) | 1.344 (84) | 963 (107) |
+| AssociatedMin / AnchorSpeed | 557 / 715 | 688 / 930 | 808 / 1.283 | 508 / 661 |
+| BrakeObserved True/False/Unknown | 538/178/52 | 588/347/75 | 681/553/110 | 483/193/287 |
+| BrakeDuration / LiftMin | 536 / 3 | 583 / 103 | 676 / 64 | 444 / 15 |
+| Início / Recuperação / Duração operacional | 539/535/532 | 683/678/665 | 743/739/736 | 469/486/449 |
+| Anchors aceitos / rejeitados | 1.021/10 | 1.364/27 | 1.642/5 | 1.710/169 |
+
+Interlagos: produto vazio tipado, `success`.
+
+Conferências do prompt:
+- **Monza:**
+  - LEC17 T1/T2 tem AssociatedMin 74 (mínimos 4 e 5), frenagem de 3,62 s
+    [3,04–4,20], início −2,06 s e recuperação de 2,50 s.
+  - HAM e LEC são praticamente iguais na T1/T2.
+  - T3 e T10 têm velocidade no anchor em 92 e 93 das 96 voltas.
+  - A Roggia congelada não recebe métricas.
+- **Austrália:** na T9/T10, PIA freia nas 7 voltas; NOR só na volta 2, e nas outras
+  alivia até 0%. Na T12, 31 passagens com freio e 61 só de alívio.
+- **Austin:** as 18 passagens com episódio não resolvido não recebem métricas de
+  intervenção; a velocidade no anchor fica em 17.
+- **Suzuka:** regiões congeladas sem métricas, ao lado de regiões utilizáveis da
+  mesma volta (RUS5).
+
+Conferências não persistidas (scripts e cópia temporários):
+- **Recontagem independente fora do pacote:** sem importar `f1_analysis` e
+  recalculando a validade a partir do raw. Cobriu as 4.085 passagens, com as oito
+  features, os status, os IDs e os brackets, sem divergência.
+- **Cópia de Monza com o código final:**
+  - a primeira execução gerou Parquet idêntico ao real;
+  - skip;
+  - `--force` idêntico;
+  - saída corrompida ou apagada regenerada idêntica;
+  - a mudança de tolerância invalidou, e o padrão restaurou o original;
+  - 5.4, 4.2 ou 5.1 alteradas geraram `partial` vazio, e a restauração voltou ao
+    idêntico.
+- **Dados reais:** `--all` fez skip nos cinco rounds. Fora de `driving_features`,
+  nada mudou em `data/` (snapshot antes e depois).
+- **Ruff:** aprovado em `src`, `scripts` e `notebooks`.
+
+Somente no notebook `notebooks/step_6_driving_features.ipynb` (13 células de
+código, 6 figuras inspecionadas, sem erros; o snapshot preservou 539 arquivos):
+- **Agregados por piloto e registro:** N, mediana, mín./máx., IQR e taxa de
+  frenagem.
+- **Pares nos três circuitos principais:** as diferenças entre medianas foram de
+  0,03–0,22 s na frenagem, 0,13–0,44 s na recuperação e 1,25–3,0 km/h no anchor,
+  em geral menores que o IQR entre voltas. Exceções:
+  - na frenagem, só RUS–ANT em Monza;
+  - na recuperação, 4 de 9 combinações de par e circuito.
+
+  O contraste mais nítido entre companheiros é frear × aliviar.
+- **Prontidão para os modelos:**
+  - os 43 registros têm velocidade no anchor agregável (≥10 passagens de ≥5
+    pilotos);
+  - 2.375 passagens têm frenagem conhecida, início e recuperação.
+
+Limitações:
+- a resolução temporal (brackets de 0,28–0,60 s) é da ordem das diferenças entre
+  companheiros;
+- o início relativo é deslocamento temporal, não ponto de frenagem no espaço;
+- a velocidade no anchor não é velocidade de apex;
+- o freio binário só dá duração, não intensidade;
+- Austin T5–T9 fica sem features de intervenção nas 9 voltas disputadas;
+- Suzuka segue complementar.
+
+Pendências (não são ordens): a Etapa 7 deve definir a escala do K-Means entre
+registros, a normalização do GMM (por região ou relativa ao companheiro), o
+tratamento das features condicionais sem preenchimento com zero e o uso de
+`OperationalDurationSeconds` só como contexto. README atualizado. Versionado no
+commit `6: driving features per passage`.
+
 ## Etapa 5.4 — associação de eventos e mínimos às passagens, concluída (2026-11-12)
 
 Implementada a partir do prompt do GPT, com os ajustes A–G da revisão e dois
@@ -917,6 +1040,11 @@ existentes não foram alterados.
     pela junção com os episódios da 5.3A, com ambiguidades explícitas (Austin) e
     qualidade separada da associação. Mínimos de passagens com intervenção
     indeterminada não são atribuídos; ficam com a passagem como candidata.
+17. Em 2026-11-12, a Etapa 6 extraiu oito features por passagem, com status, brackets
+    e ausências explícitas, sem normalização. Ficou decidido com o usuário: tirar a
+    redução de velocidade, trocar o mínimo da janela local pela velocidade no anchor,
+    usar `BrakeObserved` em três estados por passagem (taxa só agregada), deixar o
+    alívio só sem freio e a duração operacional só como contexto.
 
 ## Estado implementado
 

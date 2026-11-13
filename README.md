@@ -7,7 +7,7 @@ de desempenho entre companheiros será uma aplicação secundária, com avaliaç
 de incerteza. Esta versão implementa coleta, armazenamento, cache, preparação
 local das voltas de classificação, coleta seletiva de telemetria e **validação
 temporal e detecção de eventos de frenagem e acelerador nas amostras originais**.
-Features, perfis de pilotagem e Machine Learning permanecem etapas futuras.
+Perfis de pilotagem e Machine Learning (Etapa 7) permanecem etapas futuras.
 A Etapa 5.1 acrescenta âncoras observadas dos marcadores de curvas nas push laps,
 com correspondência ordenada, auditoria e notebook próprio de validação.
 A Etapa 5.2 acrescenta mínimos locais de Speed, proeminência e contexto de eventos,
@@ -16,7 +16,9 @@ A Etapa 5.3A identifica complexos operacionais por consenso entre pilotos,
 preserva passagens sem intervenção e mantém fronteiras inconclusivas explícitas.
 A Etapa 5.3B gera uma passagem por volta em cada região, com janelas observáveis,
 e a 5.4 associa a essas passagens os eventos de freio e acelerador e os mínimos de
-velocidade, com ambiguidades explícitas e qualidade separada da associação.
+velocidade, com ambiguidades explícitas e qualidade separada da associação. A
+Etapa 6 extrai oito features por passagem, nas unidades originais, com brackets de
+incerteza e ausências explícitas, sem normalização nem clustering.
 
 Para retomar o desenvolvimento em outra conversa do Codex, consulte
 [CONTEXTO_PROJETO.md](CONTEXTO_PROJETO.md), com decisões, histórico resumido e
@@ -165,6 +167,7 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   ├── processed/corner_complexes/ # estados, evidências, votos e grupos da 5.3A
 │   ├── processed/complex_regions/  # passagens por volta e janelas da 5.3B
 │   ├── processed/complex_associations/  # eventos e mínimos por passagem (5.4)
+│   ├── processed/driving_features/ # features de pilotagem por passagem (6)
 │   └── features/                   # reservado para etapas futuras
 ├── logs/                           # criado automaticamente, ignorado pelo Git
 ├── notebooks/
@@ -172,6 +175,7 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   ├── step_5_3a_generalization_austin_suzuka.ipynb  # generalização e mapas
 │   ├── step_5_3b_complex_regions.ipynb  # passagens e janelas por volta
 │   ├── step_5_4_complex_associations.ipynb  # eventos e mínimos por passagem
+│   ├── step_6_driving_features.ipynb  # features, cobertura e companheiros
 │   ├── australia_2026/
 │   │   ├── australia_2026_collection_selection.ipynb
 │   │   ├── australia_2026_step_4_events.ipynb
@@ -205,6 +209,7 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   │   ├── corner_complexes/       # episódios, pleno, associação e consenso
 │   │   ├── complex_regions/        # janelas de referência, local e operacional
 │   │   ├── complex_associations/   # junção evento → episódio → passagem e mínimos
+│   │   ├── driving_features/       # oito features por passagem, com status e brackets
 │   │   └── telemetry/
 │   │       ├── temporal_validation.py
 │   │       ├── braking_events.py
@@ -230,7 +235,8 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   ├── process_speed_minima.py
 │   ├── process_corner_complexes.py
 │   ├── process_complex_regions.py
-│   └── process_complex_associations.py
+│   ├── process_complex_associations.py
+│   └── process_driving_features.py
 ├── .gitignore
 ├── .python-version
 ├── README.md
@@ -2846,6 +2852,208 @@ Validação, sem gravar em `data/`:
   NOR fica com uma única passagem utilizável nesses registros.
 - A etapa 6 ainda define fórmulas, a regra de comparabilidade (≥2 passagens
   utilizáveis por piloto) e o uso de ambíguos e limitações.
+
+## Etapa 6 — features de pilotagem por passagem
+
+A Etapa 6 gera **uma linha por passagem da 5.3B** (push lap × registro estrutural
+da 5.3A), com oito medidas nas unidades originais. Toda passagem é preservada. As
+medidas temporais trazem brackets de incerteza, e cada ausência fica `null`, com
+motivo próprio. A etapa não normaliza, não faz clustering nem testes estatísticos;
+isso fica para a Etapa 7.
+
+### Features
+
+| Feature | Definição | Fonte | Tem valor quando |
+| --- | --- | --- | --- |
+| `AssociatedMinSpeedKmh` | Menor `MinSpeedKmh` entre os mínimos `assigned` e elegíveis; guarda os números de todos | 5.4 (valores da 5.2) | há mínimo elegível atribuído |
+| `AnchorSpeedKmh` | Menor `Speed` entre as amostras car válidas mais próximas de cada anchor do registro, a até 0,25 s | raw + 5.1 | todos os anchors têm amostra válida e a passagem não é `insufficient_data` |
+| `BrakeObserved` | `True`, `False` ou `null` (Unknown), sempre com motivo em `BrakeObservedStatus` | 5.4 | sempre há status |
+| `BrakeDurationSeconds` | Soma dos brackets `BrakeDurationMin/MaxSeconds` das frenagens confiáveis da passagem | 4.1 + 5.4 | `BrakeObserved = True` e o total é sustentável |
+| `LiftMinThrottlePct` | Menor `ThrottleMinPercent` das reduções atribuídas | 4.2 + 5.4 | `BrakeObserved = False` e houve alívio |
+| `InterventionStartOffsetSeconds` | Início da janela operacional menos o primeiro anchor do registro (com sinal) | 5.3B + 5.1 | intervenção observada, início não censurado |
+| `RecoveryTimeSeconds` | `TimeToFullThrottle` da recuperação cujo retorno ao pleno encerra a janela operacional | 4.2 + 5.3B | recuperação final delimitada |
+| `OperationalDurationSeconds` | Retorno ao pleno menos início da janela operacional | 5.3B | janela não censurada; é contexto, não feature de estilo |
+
+Interpretação das features:
+
+- **`AnchorSpeedKmh`** é a velocidade perto do marcador, não a velocidade de apex. A
+  amostra precisa ser válida pela mesma máscara da 5.3A: relógio monotônico,
+  throttle entre 0 e 100 e fora dos trechos congelados do recibo 4.1. Também são
+  excluídas as duas pontas de cada salto implausível de `Speed`. Não há
+  interpolação. Em complexos com vários marcadores, o valor só existe se todos
+  tiverem amostra; senão o status é `partial_anchor_coverage`. Nas passagens
+  `insufficient_data`, a amostra válida mais próxima de um trecho congelado não
+  representa o marcador: na Roggia congelada de Monza, dava 131–183 km/h, contra
+  104–124 km/h nas voltas normais.
+- **`InterventionStartOffsetSeconds`** é um deslocamento temporal em relação ao
+  marcador, não o ponto de frenagem no espaço. O valor −1,8 s significa só que a
+  primeira intervenção (primeira amostra com `Brake=True` ou acelerador abaixo de
+  95%, definição corrigida da 5.3A) ocorreu 1,8 s antes do anchor.
+- **Múltiplas intervenções.** A duração da frenagem soma as frenagens distintas, sem
+  incluir o intervalo entre elas. A recuperação usa só a recuperação final, a que
+  coincide com o retorno ao pleno da 5.3B, sem somar as parciais.
+
+### `BrakeObserved`
+
+| Valor | Quando |
+| --- | --- |
+| `True` | Pelo menos uma frenagem `assigned`, elegível e sem `braking_only_at_full_throttle` (`observed_braking`) |
+| `False` | Passagem `observed` ou `not_detected`, utilizável, sem frenagem confiável e sem evidência conflitante (`no_braking_observed`) |
+| `null` | `insufficient_data`, `shared_with_neighbor`, `ambiguous_assignment` (episódio não resolvido ou candidato ambíguo), `ineligible_braking`, `unassigned_braking_in_reference` (frenagem não atribuída, como a congelada, tocando a janela de referência), `suspect_braking_only` ou `censored` |
+
+Quando falta um lado da janela de referência (anchor vizinho bloqueado), a busca
+por frenagens não atribuídas usa, nesse lado, o limite da janela local. A passagem
+recebe então `brake_search_local_window_side`. A taxa de frenagem por piloto e
+registro (`True / (True + False)`) é agregada só no notebook, nunca como feature
+de cada volta.
+
+### Ausências, brackets e eventos suspeitos
+
+- Cada feature tem uma coluna `<Feature>Status`, com vocabulário fixo:
+  - `available`;
+  - não aplicável: `not_applicable_no_braking`, `not_applicable_braking_present`
+    e `not_applicable_no_intervention`;
+  - desconhecido ou comprometido: `brake_status_unknown`, `insufficient_data`,
+    `ambiguous_assignment`, `censored`, `ineligible_event`/`ineligible_minimum`,
+    `not_delimited`, `no_assigned_minimum`, `no_detected_lift`,
+    `no_final_recovery`, `no_valid_car_sample`, `partial_anchor_coverage`,
+    `first_anchor_unusable` e `contiguous_intervention_before_window`.
+- Valores ausentes nunca viram zero, média ou mediana. Um alívio até 0% sem freio
+  é uma medição real.
+- As features temporais guardam `Min`/`Max`, e a estimativa central é o ponto
+  médio. A duração da frenagem só é calculada quando o total se sustenta: fica
+  `null` se outra frenagem relevante for ambígua, inelegível ou não atribuída na
+  referência.
+- Os freios `braking_only_at_full_throttle` ficam fora das métricas, listados em
+  `SuspectBrakingEventIds`. A elegibilidade da 5.4 não muda.
+- `FeatureLimitations` registra:
+  - `includes_ceded_episode`: grupo que recebeu o episódio de uma passagem, como
+    a T4 de Austin;
+  - `intervention_before_operational_start` e `intervention_after_operational_exit`:
+    episódios atribuídos por contiguidade fora da janela, como a Dunlop de ANT2;
+  - `suspect_braking_ignored`;
+  - `brake_search_local_window_side`.
+
+### Saídas e execução
+
+Partição: `data/processed/driving_features/season=YYYY/round=RR/Q/`, com
+`driving_features.parquet` (schema Arrow explícito, versão 1, inclusive vazio) e
+`processing.json`. A linha traz:
+
+- identidade e `Team`;
+- contexto da 5.3B (`RecordOrder`, `RowType`, `IdentificationStatus`,
+  `PassageQualityStatus`, `InterventionStatus`);
+- as oito features, com status e brackets;
+- IDs de origem: `AssociatedMinimumNumbers`, `BrakingEventIds`, `LiftEventIds` e
+  `RecoveryEventId`;
+- contagem de anchors.
+
+O recibo registra versões, o parâmetro, a cadeia de hashes das fontes,
+disponibilidade e motivos por feature, auditoria dos anchors, eventos suspeitos,
+cobertura por piloto e registro e o hash da saída.
+
+```powershell
+python scripts/process_driving_features.py --season 2026 --round 13
+python scripts/process_driving_features.py --season 2026 --round 13 --force
+python scripts/process_driving_features.py --season 2026 --all
+python scripts/process_driving_features.py --season 2026 --round 13 --max-anchor-speed-delta-seconds 0.5
+```
+
+O único parâmetro próprio é `--max-anchor-speed-delta-seconds`, com padrão de 0,25 s.
+A auditoria dos 5.948 anchors utilizáveis mostrou a amostra car mais próxima a
+0,066 s na mediana e 0,227 s no percentil 99. As fontes são conferidas em cadeia:
+
+- recibo e saídas da 5.4 (seleção, telemetrias e implementação atuais);
+- pelos hashes registrados nela: a 5.3B, a 4.1, a 4.2 e o recibo de qualidade;
+- pelos hashes da 5.3B: os anchors da 5.1 e o `marker_states` da 5.3A.
+
+Fonte desatualizada gera produto vazio tipado e status `partial`. Sem push laps
+(Interlagos), o produto fica vazio com `success`. Há skip por fingerprint,
+regeneração com `--force` e escrita atômica.
+
+### Resultados verificados em 2026-11-12
+
+| | Monza | Austrália | Austin | Suzuka |
+| --- | ---: | ---: | ---: | ---: |
+| Passagens (push laps) | 768 (96) | 1.010 (101) | 1.344 (84) | 963 (107) |
+| `AssociatedMinSpeedKmh` | 557 | 688 | 808 | 508 |
+| `AnchorSpeedKmh` | 715 | 930 | 1.283 | 661 |
+| `BrakeObserved` True / False / Unknown | 538 / 178 / 52 | 588 / 347 / 75 | 681 / 553 / 110 | 483 / 193 / 287 |
+| `BrakeDurationSeconds` | 536 | 583 | 676 | 444 |
+| `LiftMinThrottlePct` | 3 | 103 | 64 | 15 |
+| `InterventionStartOffsetSeconds` | 539 | 683 | 743 | 469 |
+| `RecoveryTimeSeconds` | 535 | 678 | 739 | 486 |
+| `OperationalDurationSeconds` | 532 | 665 | 736 | 449 |
+| Anchors aceitos / rejeitados pela tolerância | 1.021 / 10 | 1.364 / 27 | 1.642 / 5 | 1.710 / 169 |
+| Freios suspeitos referenciados | 6 | 16 | 10 | 36 |
+
+Largura mediana dos brackets por passagem:
+
+- 0,60 s na duração da frenagem (0,68 s em Suzuka);
+- 0,56–0,60 s na recuperação e na duração operacional;
+- 0,28 s no início relativo.
+
+Casos conferidos:
+
+- **Monza, LEC17 T1/T2.** `AssociatedMinSpeedKmh = 74` (mínimos 4 e 5), frenagem
+  de 3,62 s [3,04–4,20] somando `braking:1` e `braking:2`, início −2,06 s e
+  recuperação de 2,50 s (`throttle_recovery:5`). HAM e LEC têm medianas de
+  frenagem de 3,34 e 3,36 s. T3 e T10 têm velocidade no anchor em 92 e 93 das 96
+  voltas. As 15 passagens da Roggia congelada ficam sem nenhuma métrica.
+- **Austrália, T9/T10.** PIA freia nas 7 voltas (0,22–0,66 s). NOR só na volta 2;
+  nas outras, alivia até 0% sem frear. Na T12, 31 passagens têm freio, de 12
+  pilotos, e 61 são só alívio, com mediana de 36% de acelerador.
+- **Austin.** As 18 passagens com episódio não resolvido ficam
+  `ambiguous_assignment` em início, recuperação e duração, sem duração de
+  frenagem artificial. A velocidade no anchor continua disponível em 17.
+- **Suzuka.** A cobertura cai ao longo da volta. As regiões congeladas ficam sem
+  métricas, ao lado de regiões utilizáveis da mesma volta, como em RUS5.
+
+O [notebook da Etapa 6](notebooks/step_6_driving_features.ipynb) é offline e
+somente leitura, com 13 células de código e 6 figuras inspecionadas. Ele traz:
+
+- integridade, cobertura e motivos de ausência;
+- distribuições e larguras dos brackets;
+- Monza T1/T2 (HAM × LEC);
+- Austrália T9/T10 (NOR × PIA) e T12;
+- Austin e Suzuka;
+- agregados por piloto e registro (N, mediana, mínimo, máximo, IQR e taxa de
+  frenagem), com resumo dos pares;
+- comparação das duas velocidades e prontidão para os modelos.
+
+Nos três circuitos principais, as diferenças entre as medianas dos companheiros
+são de 0,03–0,22 s na frenagem, 0,13–0,44 s na recuperação e 1,25–3,0 km/h no
+anchor, em geral menores que a dispersão entre voltas (IQR). O contraste mais
+nítido é a escolha discreta entre frear e aliviar.
+
+Validação, sem gravar em `data/`:
+
+- **Recontagem independente.** Um script fora do pacote, sem importar
+  `f1_analysis`, recalculou a partir do raw e das fontes as oito features, os
+  status, os IDs e os brackets das 4.085 passagens, sem divergência.
+- **Cópia de Monza:**
+  - a primeira execução gerou Parquet idêntico byte a byte ao real;
+  - sem mudança, fez skip, e `--force` reproduziu o mesmo arquivo;
+  - saída corrompida ou apagada foi regenerada idêntica;
+  - mudar a tolerância invalidou, e voltar ao padrão restaurou o original;
+  - 5.4, 4.2 ou 5.1 alteradas geraram `partial` vazio.
+- **Dados reais.** `--all` fez skip nos cinco rounds, e fora de `driving_features`
+  nenhum arquivo de `data/` mudou. Ruff aprovado.
+
+**Limitações e preparação para a Etapa 7.**
+
+- A resolução temporal (car a cada ~0,24 s) é da ordem das diferenças entre
+  companheiros. Por isso, só medianas de várias voltas, nunca passagens isoladas.
+- O freio é binário: há duração, não intensidade.
+- Austin T5–T9 ficam sem features de intervenção nas 9 voltas disputadas. Suzuka
+  segue como circuito complementar.
+- **K-Means:** usar agregados de `AnchorSpeedKmh` (e de `AssociatedMinSpeedKmh`)
+  por registro. A escala é feita entre registros, sem z-score dentro do registro.
+  Os 43 registros têm pelo menos 10 passagens com velocidade, de 5 pilotos.
+- **GMM:** usar features de intervenção, com normalização por região ou relativa
+  ao companheiro decidida na Etapa 7. `LiftMinThrottlePct` e
+  `BrakeDurationSeconds` são condicionais e não devem ser preenchidas com zero.
+  `OperationalDurationSeconds` não entra automaticamente.
 
 ## Uso por Python
 
