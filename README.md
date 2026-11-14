@@ -3421,6 +3421,16 @@ par de companheiros.
   - **F2, transferência:** AUC numa categoria com o modelo treinado em todas as
     categorias e sem ela, ambos deixando o round testado de fora. O nulo é a
     permutação em blocos por round, com Holm entre pares × categorias.
+- **G. Robustez à incerteza temporal** (escopo principal). Cada feature é o ponto
+  médio de um intervalo de amostragem (`...MinSeconds`/`...MaxSeconds`). A e B são
+  refeitos com outros valores possíveis dentro desses intervalos:
+  - **uniforme:** 200 sorteios independentes por passagem. O classificador é
+    comparado ao p95 nulo da análise B. O sorteio acrescenta ruído, então os AUCs
+    ficam um pouco abaixo dos do ponto médio;
+  - **todos no mínimo / todos no máximo:** viés comum a todos os pilotos;
+  - **extremos:** A no mínimo e B no máximo, e vice-versa. São os limites exatos
+    da diferença pareada (pior caso). O classificador não é refeito nesse cenário,
+    porque empurrar os pilotos para lados opostos cria uma diferença artificial.
 
 Todos os sorteios usam sementes fixas por análise. As permutações rodam em
 paralelo (`--n-jobs`), mas são sorteadas antes, e o resultado não depende do
@@ -3472,6 +3482,18 @@ número de processos.
     distinguem os companheiros se generaliza entre velocidades, sem provar
     equivalência. A exceção relevante é HAM–LEC (queda de 0,07 na baixa e 0,06
     na média).
+- **Robustez à incerteza temporal (G):**
+  - **Sorteios uniformes:** as 15 diferenças cujo IC exclui zero mantêm o sinal em
+    pelo menos 95% dos sorteios, e 14 seguem com o intervalo dos sorteios sem zero
+    (a exceção é ALO–STR na recuperação).
+  - **Classificador:** NOR–PIA, RUS–ANT, COL–GAS e BOT–PER ficam acima do p95 nulo
+    em 100% dos sorteios, e LAW–LIN em 96%. Os pares mais fracos são mais
+    sensíveis: HAD–VER 86%, ALB–SAI, BEA–OCO e BOR–HUL de 79% a 81%, HAM–LEC 74%.
+  - **Viés comum:** o sinal se mantém em 33 de 33 diferenças com todos no mínimo e
+    em 29 com todos no máximo. As 4 trocas são diferenças quase nulas.
+  - **Pior caso:** o intervalo extremo contém zero nas 33 diferenças (largura
+    mediana de 1,14 s). Os resultados pressupõem que os erros de medição não são
+    sistematicamente opostos entre companheiros.
 - **Freio × alívio:** os companheiros quase sempre fazem a mesma escolha. Há 12
   registros com diferença de pelo menos 50 pontos, quase todos em curvas médias e
   média-altas. Exemplo: na T9/T10 da Austrália, NOR freia em 1 de 7 passagens, e
@@ -3500,6 +3522,10 @@ Partição da temporada: `data/processed/teammate_comparison/season=2026/Q/`.
   `teammate_differences`.
 - **`category_transfer.parquet`:** par × categoria (F2), com o AUC com e sem a
   categoria no treino, os nulos, p, p de Holm e a queda.
+- **`bracket_robustness.parquet`:** par × cenário × alvo (G), com a estimativa, o IC
+  nos cenários determinísticos, o intervalo dos sorteios, a fração com o mesmo sinal
+  do ponto médio e, para o classificador, o p95 nulo e a fração de sorteios acima
+  dele.
 - **`processing.json`:** versões, parâmetros, cadeia de hashes, fingerprint,
   cobertura dos pares, resumo do classificador, contexto e versões das
   bibliotecas.
@@ -3514,11 +3540,11 @@ python scripts/compare_teammates.py --season 2026 --n-jobs 4
 
 A 7B lê o recibo e o produto da 7A e confere as saídas da Etapa 6 exatamente como
 a 7A as consumiu, além da implementação atual da 7A. Qualquer divergência gera
-`partial`, com os seis produtos vazios. Há skip por fingerprint, `--force` e
+`partial`, com os sete produtos vazios. Há skip por fingerprint, `--force` e
 escrita atômica. A execução completa leva cerca de 4 minutos com 16 núcleos.
 
 O [notebook da 7B](notebooks/step_7b_teammate_comparison.ipynb) é offline e
-somente leitura, com 10 células de código e 5 figuras. Ele mostra:
+somente leitura, com 11 células de código e 7 figuras. Ele mostra:
 
 - integridade e consistência interna dos produtos;
 - cobertura dos pares e contexto equipe × piloto;
@@ -3526,6 +3552,7 @@ somente leitura, com 10 células de código e 5 figuras. Ele mostra:
 - AUC contra o nulo e coeficientes;
 - freio × alívio;
 - dependência da categoria (F1 e F2);
+- robustez à incerteza temporal (G);
 - sensibilidades.
 
 Validação, sem gravar em `data/` além da própria 7B:
@@ -3537,10 +3564,13 @@ Validação, sem gravar em `data/` além da própria 7B:
   - diferenças por categoria;
   - AUC (com validação própria e AUC por Mann-Whitney);
   - taxa de freio de NOR–PIA na T9/T10 da Austrália;
-  - amplitude de F1 e AUCs de F2, também para ALB–SAI.
+  - amplitude de F1 e AUCs de F2, também para ALB–SAI;
+  - medianas dos cenários determinísticos de G (exatas) e do cenário uniforme,
+    com sorteios próprios (muito próximas).
 - **Cópia no scratchpad:**
   - resultados idênticos com 1 e com 16 processos, inclusive F;
-  - acrescentar F não mudou nenhum byte dos quatro produtos anteriores;
+  - acrescentar F não mudou nenhum byte dos quatro produtos anteriores, e
+    acrescentar G não mudou nenhum byte dos seis;
   - a reexecução fez skip;
   - geraram `partial`: saída da Etapa 6 alterada, recibo da Etapa 6 alterado e
     produto da 7A alterado;
@@ -3552,7 +3582,9 @@ Validação, sem gravar em `data/` além da própria 7B:
 **Limitações.**
 
 - As diferenças (0,03–0,17 s) são menores que a incerteza de uma passagem isolada
-  (0,28–0,64 s) e só se sustentam pela consistência em muitos registros.
+  (0,28–0,64 s). Elas se sustentam pela consistência em muitos registros e
+  resistem a erros aleatórios e a vieses comuns (G), mas não a um viés
+  sistemático oposto entre companheiros.
 - A referência usa outros pilotos do mesmo circuito; não é previsão para uma
   curva desconhecida.
 - A e B usam só passagens com freio. Na média-alta, os pares prioritários não têm

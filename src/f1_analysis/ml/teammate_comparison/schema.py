@@ -1,4 +1,4 @@
-"""Schemas explícitos dos seis produtos da Etapa 7B."""
+"""Schemas explícitos dos sete produtos da Etapa 7B."""
 
 import pyarrow as pa
 
@@ -10,7 +10,16 @@ CLASSIFIER = "teammate_classifier.parquet"
 BRAKE_LIFT = "brake_lift_rates.parquet"
 HETEROGENEITY = "category_heterogeneity.parquet"
 TRANSFER = "category_transfer.parquet"
-OUTPUTS = (OBSERVATIONS, DIFFERENCES, CLASSIFIER, BRAKE_LIFT, HETEROGENEITY, TRANSFER)
+ROBUSTNESS = "bracket_robustness.parquet"
+OUTPUTS = (
+    OBSERVATIONS,
+    DIFFERENCES,
+    CLASSIFIER,
+    BRAKE_LIFT,
+    HETEROGENEITY,
+    TRANSFER,
+    ROBUSTNESS,
+)
 
 _METADATA = {b"f1_analysis.teammate_comparison_schema_version": SCHEMA_VERSION.encode("ascii")}
 _PAIR = [
@@ -144,6 +153,33 @@ TRANSFER_SCHEMA = pa.schema(
     metadata=_METADATA,
 )
 
+# G: uma linha por par × cenário × alvo (feature da diferença pareada ou classifier).
+ROBUSTNESS_SCHEMA = pa.schema(
+    [
+        *_PAIR,
+        pa.field("Scenario", pa.string()),
+        pa.field("Target", pa.string()),
+        pa.field("Records", pa.int64()),
+        pa.field("Rounds", pa.int64()),
+        # Mediana de A − B ou AUC; no cenário uniform, mediana entre os sorteios.
+        pa.field("Estimate", pa.float64()),
+        # Cenários determinísticos: IC 95% por bootstrap de rounds (diferenças).
+        pa.field("CiLow", pa.float64()),
+        pa.field("CiHigh", pa.float64()),
+        # Cenário uniform: percentis 2,5 e 97,5 entre os sorteios.
+        pa.field("DrawLow", pa.float64()),
+        pa.field("DrawHigh", pa.float64()),
+        # Fração dos sorteios (uniform) ou 0/1 (determinísticos) com o mesmo sinal do ponto
+        # médio.
+        pa.field("SameSignShare", pa.float64()),
+        pa.field("NullAucP95", pa.float64()),
+        # Cenário uniform: fração dos sorteios com AUC acima do p95 nulo da análise B.
+        pa.field("AboveNullShare", pa.float64()),
+        pa.field("Status", pa.string()),
+    ],
+    metadata=_METADATA,
+)
+
 SCHEMAS = {
     OBSERVATIONS: OBSERVATION_SCHEMA,
     DIFFERENCES: DIFFERENCE_SCHEMA,
@@ -151,4 +187,5 @@ SCHEMAS = {
     BRAKE_LIFT: BRAKE_LIFT_SCHEMA,
     HETEROGENEITY: HETEROGENEITY_SCHEMA,
     TRANSFER: TRANSFER_SCHEMA,
+    ROBUSTNESS: ROBUSTNESS_SCHEMA,
 }

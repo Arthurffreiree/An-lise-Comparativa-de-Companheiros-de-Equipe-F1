@@ -55,8 +55,16 @@ from f1_analysis.ml.teammate_comparison.schema import (
     DIFFERENCES,
     HETEROGENEITY,
     OBSERVATIONS,
+    ROBUSTNESS,
     SCHEMAS,
     TRANSFER,
+)
+from f1_analysis.ml.teammate_comparison.uncertainty import (
+    DETERMINISTIC,
+    bound_passages,
+    extreme_passages,
+    pair_data,
+    uniform_draws,
 )
 from f1_analysis.processing.complex_associations.pipeline import _implementation_current
 from f1_analysis.processing.complex_regions.pipeline import _read, _sha
@@ -232,6 +240,110 @@ def _apply_holm(rows, column, target):
         row[target] = float(adjusted)
 
 
+def _robustness(passages, pair_rounds, coverage, diff_rows, clf_rows, params, n_jobs):
+    """G: diferenças pareadas e classificador com outros valores dentro dos intervalos."""
+    valid = valid_passages(passages, params, "all")
+    main = {
+        c["PairId"]: (c["Records"], c["Rounds"])
+        for c in coverage
+        if c["Scope"] == "all" and c["Analyzed"]
+    }
+    pairs, identities = {}, {}
+    for (pair_id, team, a, b), rounds in pair_rounds.items():
+        if pair_id in main:
+            pairs[pair_id] = (rounds, a, b)
+            identities[pair_id] = {
+                "Scope": "all",
+                "PairId": pair_id,
+                "Team": team,
+                "DriverA": a,
+                "DriverB": b,
+            }
+    midpoint = {
+        (r["PairId"], r["Feature"]): r["MedianDifference"]
+        for r in diff_rows
+        if r["Scope"] == "all" and r["Category"] == "all" and r["Feature"] in MODEL_FEATURES
+    }
+    null_p95 = {
+        r["PairId"]: r["NullAucP95"]
+        for r in clf_rows
+        if r["Scope"] == "all" and r["Status"] == "success"
+    }
+    bounds = {
+        s: observations(bound_passages(valid, i), params) for i, s in enumerate(DETERMINISTIC[:2])
+    }
+    rows = []
+    for pair_id, (rounds, a, b) in pairs.items():
+        signs = {f: float(np.sign(midpoint[(pair_id, f)])) for f in MODEL_FEATURES}
+        sources = {
+            **bounds,
+            **{
+                s: observations(extreme_passages(valid, a, b, s), params) for s in DETERMINISTIC[2:]
+            },
+        }
+        for scenario in DETERMINISTIC:
+            paired, _, _, _ = pair_data(sources[scenario], rounds, a, b, params)
+            base = {**identities[pair_id], "Scenario": scenario}
+            for feature in MODEL_FEATURES:
+                values = (paired[f"{feature}_A"] - paired[f"{feature}_B"]).to_numpy(dtype=float)
+                rng = rng_for(params, "bracket", scenario, pair_id, feature)
+                result = paired_difference(
+                    values, paired.Round.to_numpy(), params, rng, params.min_common_records
+                )
+                estimate = result.get("MedianDifference")
+                rows.append(
+                    {
+                        **base,
+                        "Target": feature,
+                        "Records": result["Records"],
+                        "Rounds": result["Rounds"],
+                        "Estimate": estimate,
+                        "CiLow": result.get("CiLow"),
+                        "CiHigh": result.get("CiHigh"),
+                        "SameSignShare": None
+                        if estimate is None
+                        else float(np.sign(estimate) == signs[feature]),
+                        "Status": result["Status"],
+                    }
+                )
+    draws = uniform_draws(valid, pairs, params, rng_for(params, "bracket", "uniform"), n_jobs)
+    for pair_id in pairs:
+        records, n_rounds = main[pair_id]
+        base = {
+            **identities[pair_id],
+            "Scenario": "uniform",
+            "Records": records,
+            "Rounds": n_rounds,
+            "Status": "success",
+        }
+        medians = np.array([draw[pair_id][0] for draw in draws])
+        aucs = np.array([draw[pair_id][1] for draw in draws])
+        for i, feature in enumerate(MODEL_FEATURES):
+            sign = np.sign(midpoint[(pair_id, feature)])
+            rows.append(
+                {
+                    **base,
+                    "Target": feature,
+                    "Estimate": float(np.median(medians[:, i])),
+                    "DrawLow": float(np.quantile(medians[:, i], 0.025)),
+                    "DrawHigh": float(np.quantile(medians[:, i], 0.975)),
+                    "SameSignShare": float(np.mean(np.sign(medians[:, i]) == sign)),
+                }
+            )
+        rows.append(
+            {
+                **base,
+                "Target": "classifier",
+                "Estimate": float(np.median(aucs)),
+                "DrawLow": float(np.quantile(aucs, 0.025)),
+                "DrawHigh": float(np.quantile(aucs, 0.975)),
+                "NullAucP95": null_p95[pair_id],
+                "AboveNullShare": float(np.mean(aucs > null_p95[pair_id])),
+            }
+        )
+    return rows
+
+
 def _analyze(passages, params, n_jobs):
     pairs = teammate_pairs(passages)
     pair_rounds = pairs.groupby(PAIR_COLUMNS).Round.apply(lambda r: sorted(set(r)))
@@ -289,6 +401,7 @@ def _analyze(passages, params, n_jobs):
     _apply_holm(heterogeneity_rows, "PValue", "PValueHolm")
     _apply_holm(transfer_rows, "PValueAll", "PValueAllHolm")
     _apply_holm(transfer_rows, "PValueWithout", "PValueWithoutHolm")
+    robustness = _robustness(passages, pair_rounds, coverage, diff_rows, clf_rows, params, n_jobs)
     tables = {
         OBSERVATIONS: obs_rows,
         DIFFERENCES: diff_rows,
@@ -296,6 +409,7 @@ def _analyze(passages, params, n_jobs):
         BRAKE_LIFT: _brake_lift(passages, pair_rounds, params),
         HETEROGENEITY: heterogeneity_rows,
         TRANSFER: transfer_rows,
+        ROBUSTNESS: robustness,
     }
     return tables, coverage, context
 
@@ -380,6 +494,7 @@ def compare_teammates(season, *, force=False, settings=None, parameters=None, n_
     brake_lift = tables[BRAKE_LIFT]
     heterogeneity = [r for r in tables[HETEROGENEITY] if r["Status"] == "success"]
     transfer = [r for r in tables[TRANSFER] if r["Status"] == "success"]
+    robustness = tables[ROBUSTNESS]
     summary = {
         "season": season,
         "session": "Q",
@@ -400,6 +515,13 @@ def compare_teammates(season, *, force=False, settings=None, parameters=None, n_
             "highlights": sum(r["Highlight"] for r in brake_lift),
         },
         "context": context,
+        "bracket_robustness": {
+            "uniform_above_null_share": {
+                r["PairId"]: r["AboveNullShare"]
+                for r in robustness
+                if r["Scenario"] == "uniform" and r["Target"] == "classifier"
+            },
+        },
         "category_dependence": {
             "heterogeneity_tests": len(heterogeneity),
             "heterogeneity_holm_below_0_05": [
@@ -430,6 +552,11 @@ def compare_teammates(season, *, force=False, settings=None, parameters=None, n_
             "category_heterogeneity": "F1, escopo principal: amplitude das medianas de A − B "
             "entre as categorias com min_category_records; nulo embaralhando a categoria dos "
             "registros dentro de cada round; Holm entre pares × features",
+            "bracket_robustness": "G, escopo principal: diferenças pareadas e classificador "
+            "com valores dentro dos intervalos de amostragem das features; uniform (sorteios "
+            "independentes; classificador comparado ao p95 nulo da análise B), both_min e "
+            "both_max (viés comum) e extreme_low/extreme_high (limites exatos da diferença "
+            "pareada, sem classificador)",
             "category_transfer": "F2, escopo principal: AUC na categoria alvo com o modelo "
             "treinado em todas as categorias e sem a categoria alvo (ambos sem o round testado); "
             "nulo pela permutação em blocos por round com retreino; Holm entre pares × categorias",

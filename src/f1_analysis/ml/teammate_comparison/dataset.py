@@ -23,6 +23,8 @@ STAGE6_COLUMNS = [
     "InterventionStatus",
     "BrakeObserved",
     *FEATURES,
+    # Limites de amostragem das features do modelo (análise G).
+    *[f.replace("Seconds", side) for f in MODEL_FEATURES for side in ("MinSeconds", "MaxSeconds")],
 ]
 
 

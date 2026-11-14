@@ -42,6 +42,8 @@ class ComparisonParameters:
     # Freio × alívio: passagens mínimas por piloto e diferença de taxa destacada.
     brake_rate_min_passages: int = 3
     brake_rate_highlight: float = 0.5
+    # G: sorteios uniformes dentro dos intervalos de amostragem das features.
+    uncertainty_draws: int = 200
 
     def __post_init__(self) -> None:
         if not self.categories:
@@ -55,6 +57,7 @@ class ComparisonParameters:
             self.bootstrap_samples,
             self.permutations,
             self.brake_rate_min_passages,
+            self.uncertainty_draws,
         )
         if min(positive) < 1:
             raise ValueError("mínimos, reamostragens e permutações devem ser positivos")

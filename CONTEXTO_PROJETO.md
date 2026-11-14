@@ -191,6 +191,47 @@ Versionado no commit `7B: teammate comparison with paired differences and classi
   sessões, sem descartar a evolução da pista.
 - Notebook reexecutado; README atualizado. Versionado no commit `7B: wording review of results`.
 
+**Análise G — robustez à incerteza temporal (2026-11-14),** a pedido do usuário:
+- **Código:** `uncertainty.py`, mais `uncertainty_draws = 200` nos parâmetros. Os limites
+  `...MinSeconds`/`...MaxSeconds` passaram a ser lidos da Etapa 6. O ponto médio de cada
+  feature é exatamente a média desses limites, e todo valor tem os dois limites.
+- **Produto novo:** `bracket_robustness.parquet` (154 linhas).
+- **Cenários:**
+  - uniform: 200 sorteios, diferenças e classificador comparado ao p95 nulo de B;
+  - both_min e both_max;
+  - extreme_low e extreme_high, que dão os limites exatos da diferença pareada, sem
+    classificador.
+- **Desenho corrigido durante a validação:** a primeira versão tinha um cenário adversarial com
+  classificador. Empurrar A e B para limites opostos desloca a diferença em cerca de uma
+  largura de intervalo, inverte o sinal e gera AUC de cerca de 0,98, que é artificial. Ele foi
+  trocado pelos limites extremos, sem classificador.
+- **Resultados persistidos:**
+  - **uniform:** as 15 diferenças com IC excluindo zero mantêm o sinal em pelo menos 95% dos
+    sorteios, e 14 seguem sem zero no intervalo dos sorteios (a exceção é ALO–STR na
+    recuperação);
+  - **classificador:** acima do p95 nulo em 100% dos sorteios para NOR–PIA, RUS–ANT, COL–GAS
+    e BOT–PER; 96% para LAW–LIN; 86% para HAD–VER; 79–81% para ALB–SAI, BEA–OCO e
+    BOR–HUL; 74% para HAM–LEC; 2% para ALO–STR;
+  - **viés comum:** mesmo sinal em 33 de 33 diferenças (mínimo) e em 29 de 33 (máximo); as 4
+    trocas são de diferenças entre −0,02 e 0,00 s;
+  - **pior caso:** o intervalo extremo contém zero nas 33 diferenças (largura mediana de 1,14
+    s).
+- **Interpretação:** os resultados resistem a erros aleatórios e a vieses comuns, mas
+  pressupõem que os erros não são sistematicamente opostos entre companheiros. Não há
+  mecanismo conhecido para isso, porque a telemetria tem a mesma origem para todos os carros.
+- **Conferências:**
+  - resultados idênticos com 1 e 16 processos;
+  - os seis produtos anteriores ficaram idênticos byte a byte;
+  - projeto idêntico à cópia, com skip na reexecução e nada fora de `teammate_comparison`
+    alterado;
+  - execução completa em cerca de 3m50s;
+  - recontagem independente: medianas dos cenários determinísticos exatas e cenário uniforme
+    com sorteios próprios muito próximo (por exemplo, AUC de NOR–PIA 0,688 contra 0,692);
+  - Ruff aprovado.
+- **Notebook:** seção 10 nova, com tabelas e 2 figuras (11 células de código e 7 figuras no
+  total). As conclusões ganharam o item sobre incerteza de medição.
+- README atualizado. Versionado no commit `7B: robustness to sampling intervals (analysis G)`.
+
 ## Etapa 7A versão 2 — 17 circuitos e k=5 (2026-11-13)
 
 Pedido do usuário: implementar o prompt do GPT "Atualização da Etapa 7A — K-Means
@@ -1603,6 +1644,11 @@ existentes não foram alterados.
     categorias do K-Means para mostrar que, na maioria dos pares, tirar uma
     categoria do treino não reduz de forma relevante o AUC (sem provar
     equivalência), com HAM–LEC como exceção.
+22. Em 2026-11-14, a análise G testou a robustez da 7B aos intervalos de amostragem
+    das features. Os resultados resistem a erros aleatórios e a vieses comuns; no
+    pior caso, com erros opostos entre companheiros, nenhuma diferença se
+    sustentaria. Os quatro pares mais distinguíveis ficam acima do acaso em todos
+    os sorteios.
 
 ## Estado implementado
 
