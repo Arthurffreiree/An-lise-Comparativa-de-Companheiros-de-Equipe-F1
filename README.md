@@ -7,8 +7,9 @@ de desempenho entre companheiros será uma aplicação secundária, com avaliaç
 de incerteza. Esta versão implementa coleta, armazenamento, cache, preparação
 local das voltas de classificação, coleta seletiva de telemetria e **validação
 temporal e detecção de eventos de frenagem e acelerador nas amostras originais**.
-A Etapa 7A categoriza os complexos por velocidade com K-Means; os padrões de
-pilotagem com GMM (Etapa 7B) permanecem etapa futura.
+A Etapa 7A categoriza os complexos por velocidade com K-Means, e a 7B compara a
+pilotagem dos companheiros de equipe nos mesmos complexos, com comparação pareada
+e um classificador supervisionado.
 A Etapa 5.1 acrescenta âncoras observadas dos marcadores de curvas nas push laps,
 com correspondência ordenada, auditoria e notebook próprio de validação.
 A Etapa 5.2 acrescenta mínimos locais de Speed, proeminência e contexto de eventos,
@@ -75,7 +76,7 @@ Dependências diretas:
 | pyarrow `>=18,<24` | Leitura e escrita de Parquet |
 | Ruff, extra `dev` | Verificação de imports, estilo e formatação |
 | Matplotlib e ipykernel, extra `notebooks` | Gráficos e execução dos notebooks de inspeção |
-| scikit-learn `>=1.5,<2`, extra `ml` | K-Means da Etapa 7A (e GMM da 7B); traz o joblib para persistir o modelo |
+| scikit-learn `>=1.5,<2`, extra `ml` | K-Means da Etapa 7A e classificador da 7B; traz o joblib (modelo da 7A e permutações paralelas da 7B) |
 
 As faixas estão no `pyproject.toml`; não há arquivo de lock de dependências
 transitivas. Os metadados de cada sessão registram a versão do FastF1 usada na coleta.
@@ -172,6 +173,7 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   ├── processed/complex_associations/  # eventos e mínimos por passagem (5.4)
 │   ├── processed/driving_features/ # features de pilotagem por passagem (6)
 │   ├── processed/corner_categories/ # categorias de velocidade e modelo K-Means (7A)
+│   ├── processed/teammate_comparison/ # comparação entre companheiros (7B)
 │   └── features/                   # reservado para etapas futuras
 ├── logs/                           # criado automaticamente, ignorado pelo Git
 ├── notebooks/
@@ -182,6 +184,7 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   ├── step_6_driving_features.ipynb  # features, cobertura e companheiros
 │   ├── step_7a_kmeans_corner_categories.ipynb  # modelo da 7A (17 circuitos, k=5)
 │   ├── step_7a_k5_vs_k3.ipynb      # por que k=5 e não k=3
+│   ├── step_7b_teammate_comparison.ipynb  # companheiros: diferenças e classificador
 │   ├── season_2026/
 │   │   ├── season_2026_pipeline_coverage.ipynb  # status, qualidade e cobertura por round
 │   │   └── season_2026_step_7a_kmeans_all_circuits.ipynb  # teste do K-Means com 17 circuitos
@@ -229,6 +232,7 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   │       ├── throttle_pipeline.py
 │   │       └── throttle_cli.py
 │   ├── ml/corner_categories/       # dataset, K-Means 1D, pipeline e CLI da 7A
+│   ├── ml/teammate_comparison/     # pares, diferenças, classificador e CLI da 7B
 │   ├── config/settings.py
 │   └── utils/
 │       ├── paths.py
@@ -247,7 +251,8 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   ├── process_complex_regions.py
 │   ├── process_complex_associations.py
 │   ├── process_driving_features.py
-│   └── train_corner_categories.py
+│   ├── train_corner_categories.py
+│   └── compare_teammates.py
 ├── .gitignore
 ├── .python-version
 ├── README.md
@@ -3177,8 +3182,8 @@ scikit-learn encontra o ótimo exato.
   `Season`, `Round`, `Session` e `ComplexId`.
   - Passagens com features de intervenção por categoria, da baixa à alta: 3.206,
     3.263, 2.190, 921 e 63.
-  - A alta tem 63, das quais 53 vêm de Silverstone T9. Ela deve ficar fora do
-    GMM ou ser tratada à parte, como curvas de pé embaixo; isso fica para a 7B.
+  - A alta tem 63, das quais 53 vêm de Silverstone T9. Na 7B, ela ficou fora da
+    comparação pareada e do classificador e entra só na análise de freio × alívio.
 
 ### Saídas e execução
 
@@ -3342,6 +3347,219 @@ O teste levou à atualização da 7A, descrita na seção da Etapa 7A: a versão
 trata Madri, Kuala Lumpur e São Paulo como rounds sem contribuição e usa os 17
 circuitos com k=5. O notebook do teste continua reexecutável e reconstrói em
 memória o modelo de 4 circuitos para a comparação.
+
+## Etapa 7B — comparação de pilotagem entre companheiros de equipe
+
+A 7B compara como os dois pilotos de uma mesma equipe intervêm nas curvas:
+quando começam a intervenção, por quanto tempo freiam e quanto demoram para
+voltar ao acelerador pleno. A comparação é sempre feita nos mesmos complexos,
+dentro das categorias de velocidade da 7A. Os resultados são **associativos**:
+comparar companheiros elimina o carro, mas não o acerto, os pneus, a evolução da
+pista ou a seleção das voltas.
+
+### Por que não há GMM
+
+O plano inicial era agrupar padrões de pilotagem com GMM. Um teste preliminar,
+feito em memória antes da implementação, mostrou três problemas:
+
+- **Observações piloto × complexo:** com as features relativas, o BIC ficou quase
+  plano depois de k=2.
+  - Os componentes tinham médias perto de zero e só separavam dispersão e cauda.
+  - Eram instáveis entre sementes (ARI de 0,22 a 0,28).
+  - Num controle com dados sem grupos e de cauda pesada, o BIC também escolheu
+    vários componentes.
+- **Perfis de piloto:** o BIC escolheu um único componente.
+- **O sinal de piloto existe, mas é contínuo:** as medianas de cada piloto se
+  repetem entre rounds pares e ímpares.
+
+Por isso, a 7B usa uma comparação pareada e um classificador supervisionado por
+par de companheiros.
+
+### Dados e método
+
+- **Passagens válidas:** com freio (`BrakeObserved = True`), com as três features
+  (`InterventionStartOffsetSeconds`, `BrakeDurationSeconds` e
+  `RecoveryTimeSeconds`) e nas categorias baixa, média-baixa, média e média-alta
+  da 7A. A alta fica fora de A e B.
+- **Observação:** piloto × registro (`Round`, `ComplexId`), com a mediana de pelo
+  menos 2 passagens válidas.
+- **Referência:** para cada par e registro, a mediana das observações dos
+  **outros** pilotos (pelo menos 5), sem os dois companheiros. O valor relativo é
+  a observação menos a referência.
+- **Pares:** dois pilotos da mesma equipe no mesmo round, pela coluna `Team` da
+  Etapa 6, somando os rounds em que correram juntos. Um par só é analisado com
+  pelo menos 20 registros e 5 rounds em comum. NOR–PIA, RUS–ANT e HAM–LEC têm
+  orientação fixa; os outros pares seguem a ordem alfabética.
+- **A. Diferença pareada:**
+  - mediana de A − B nos registros em comum, no total e por categoria (mínimo de
+    10 registros);
+  - intervalo de 95% por bootstrap de rounds (2.000 reamostragens);
+  - porcentagem de registros com A > B e com A < B.
+- **B. Classificador:**
+  - `StandardScaler` + `LogisticRegression` (C=1) nas três features relativas;
+  - validação deixando um round inteiro de fora, com AUC das previsões fora do
+    treino;
+  - permutação em blocos por round (troca A↔B no round inteiro e retreina), com
+    1.000 permutações;
+  - correção de Holm entre os pares de cada escopo;
+  - coeficientes padronizados e estabilidade de sinal entre as validações.
+- **C. Freio × alívio:** taxa de passagens com freio entre as passagens com
+  intervenção observada, em todas as categorias classificadas (inclusive a alta),
+  com pelo menos 3 passagens por piloto. Diferenças de pelo menos 50 pontos
+  percentuais são destacadas.
+- **D. Contexto:** quanto da variação vem da equipe e quanto do piloto (R² de
+  ANOVA), e a correlação entre rounds pares e ímpares.
+- **E. Sensibilidade:** A e B sem Xangai e Suzuka (`complementary_rounds`) e só
+  com o Q1.
+- **F. Dependência da categoria da 7A** (escopo principal, categorias com pelo
+  menos 10 registros em comum):
+  - **F1, heterogeneidade:** amplitude das medianas de A − B entre categorias.
+    O nulo embaralha a categoria dos registros dentro de cada round, com Holm
+    entre pares × features.
+  - **F2, transferência:** AUC numa categoria com o modelo treinado em todas as
+    categorias e sem ela, ambos deixando o round testado de fora. O nulo é a
+    permutação em blocos por round, com Holm entre pares × categorias.
+
+Todos os sorteios usam sementes fixas por análise. As permutações rodam em
+paralelo (`--n-jobs`), mas são sorteadas antes, e o resultado não depende do
+número de processos.
+
+### Resultados verificados em 2026-11-13
+
+- **Pares:** 11 analisados, um por equipe, com 63 a 107 registros em comum. BEA–HIR,
+  LIN–TSU e LAW–VER cobrem só 1 ou 2 rounds e ficam fora.
+- **Contexto:**
+  - o padrão de cada piloto é persistente (correlação de 0,86 a 0,93 entre rounds
+    pares e ímpares);
+  - a equipe explica de 13% a 18% da variação, e o piloto, de 18% a 21%;
+  - no início da intervenção, quase tudo é da equipe.
+- **Classificador:** 10 dos 11 pares são distinguíveis depois de Holm. O p95 nulo
+  fica entre 0,58 e 0,64.
+
+  | Par | AUC | p95 nulo | p de Holm |
+  | --- | ---: | ---: | ---: |
+  | COL–GAS | 0,777 | 0,623 | 0,011 |
+  | BOT–PER | 0,741 | 0,635 | 0,014 |
+  | RUS–ANT | 0,722 | 0,613 | 0,011 |
+  | NOR–PIA | 0,718 | 0,617 | 0,011 |
+  | HAD–VER | 0,708 | 0,630 | 0,014 |
+  | LAW–LIN | 0,679 | 0,605 | 0,014 |
+  | BEA–OCO | 0,658 | 0,607 | 0,011 |
+  | BOR–HUL | 0,634 | 0,585 | 0,014 |
+  | ALB–SAI | 0,621 | 0,586 | 0,033 |
+  | HAM–LEC | 0,605 | 0,578 | 0,033 |
+  | ALO–STR | 0,534 | 0,591 | 0,293 |
+
+  A recuperação é a feature de maior peso em seis pares, e a frenagem em quatro.
+- **Pares prioritários** (A − B, com IC de 95%):
+  - **NOR − PIA:** NOR recupera 0,14 s antes (−0,21 a −0,09 s), em 75% dos
+    registros, e freia 0,16 s a menos nas curvas lentas (−0,25 a −0,09 s).
+  - **RUS − ANT:** RUS recupera 0,17 s antes (−0,28 a −0,12 s), em 77% dos
+    registros, e freia 0,09 s por mais tempo (0,01 a 0,15 s).
+  - **HAM − LEC:** HAM freia 0,25 s por mais tempo na baixa (0,04 a 0,33 s) e
+    recupera mais rápido nas curvas médias. É o par prioritário menos
+    distinguível.
+- **Dependência da categoria (F):**
+  - **F1:** 7 de 33 testes com p nominal abaixo de 0,05 (5 de frenagem, 2 de
+    recuperação). Só HAM–LEC na frenagem resiste a Holm: +0,25 s na baixa, +0,14 s
+    na média-baixa e −0,05 s na média. A recuperação é estável na maioria dos
+    pares (NOR − PIA: −0,11, −0,15 e −0,16 s).
+  - **F2:** em 25 de 33 casos, o AUC numa categoria muda no máximo 0,03 quando
+    ela sai do treino (mediana da queda de −0,002). A assinatura de cada piloto
+    se transfere entre tipos de curva. A exceção relevante é HAM–LEC (queda de
+    0,07 na baixa e 0,06 na média).
+- **Freio × alívio:** os companheiros quase sempre fazem a mesma escolha. Há 12
+  registros com diferença de pelo menos 50 pontos, quase todos em curvas médias e
+  média-altas. Exemplo: na T9/T10 da Austrália, NOR freia em 1 de 7 passagens, e
+  PIA em 7 de 7.
+- **Sensibilidade:**
+  - sem Xangai e Suzuka, os AUCs mudam no máximo 0,06, e 8 pares seguem
+    significativos;
+  - só com o Q1, os AUCs ficam parecidos, mas com bem menos registros, e só 3
+    pares mantêm Holm abaixo de 0,05;
+  - o sentido das diferenças dos pares prioritários se mantém nos três escopos.
+
+### Saídas e execução
+
+Partição da temporada: `data/processed/teammate_comparison/season=2026/Q/`.
+
+- **`teammate_observations.parquet`:** escopo × par × registro × piloto, com
+  mediana, referência sem o par e valor relativo de cada feature.
+- **`teammate_differences.parquet`:** escopo × par × categoria × feature, com
+  mediana de A − B, intervalo, porcentagens, contagens e status.
+- **`teammate_classifier.parquet`:** escopo × par, com AUC, mediana e p95 do nulo,
+  p, p de Holm, coeficientes, estabilidade de sinal e status.
+- **`brake_lift_rates.parquet`:** par × registro, com as taxas de freio e a
+  diferença.
+- **`category_heterogeneity.parquet`:** par × feature (F1), com as categorias
+  testadas, amplitude, nulo, p e p de Holm. As medianas por categoria ficam em
+  `teammate_differences`.
+- **`category_transfer.parquet`:** par × categoria (F2), com o AUC com e sem a
+  categoria no treino, os nulos, p, p de Holm e a queda.
+- **`processing.json`:** versões, parâmetros, cadeia de hashes, fingerprint,
+  cobertura dos pares, resumo do classificador, contexto e versões das
+  bibliotecas.
+
+Nenhum modelo é serializado; os coeficientes ficam no Parquet.
+
+```powershell
+python scripts/compare_teammates.py --season 2026
+python scripts/compare_teammates.py --season 2026 --force
+python scripts/compare_teammates.py --season 2026 --n-jobs 4
+```
+
+A 7B lê o recibo e o produto da 7A e confere as saídas da Etapa 6 exatamente como
+a 7A as consumiu, além da implementação atual da 7A. Qualquer divergência gera
+`partial`, com os seis produtos vazios. Há skip por fingerprint, `--force` e
+escrita atômica. A execução completa leva cerca de 4 minutos com 16 núcleos.
+
+O [notebook da 7B](notebooks/step_7b_teammate_comparison.ipynb) é offline e
+somente leitura, com 10 células de código e 5 figuras. Ele mostra:
+
+- integridade e consistência interna dos produtos;
+- cobertura dos pares e contexto equipe × piloto;
+- diferenças pareadas dos pares prioritários;
+- AUC contra o nulo e coeficientes;
+- freio × alívio;
+- dependência da categoria (F1 e F2);
+- sensibilidades.
+
+Validação, sem gravar em `data/` além da própria 7B:
+
+- **Recontagem independente** dos três pares prioritários, fora do pacote e sem
+  importar `f1_analysis`, a partir dos Parquets da Etapa 6 e da 7A. Bateram
+  exatamente:
+  - registros, valores relativos, medianas e porcentagens;
+  - diferenças por categoria;
+  - AUC (com validação própria e AUC por Mann-Whitney);
+  - taxa de freio de NOR–PIA na T9/T10 da Austrália;
+  - amplitude de F1 e AUCs de F2, também para ALB–SAI.
+- **Cópia no scratchpad:**
+  - resultados idênticos com 1 e com 16 processos, inclusive F;
+  - acrescentar F não mudou nenhum byte dos quatro produtos anteriores;
+  - a reexecução fez skip;
+  - geraram `partial`: saída da Etapa 6 alterada, recibo da Etapa 6 alterado e
+    produto da 7A alterado;
+  - cada restauração voltou aos mesmos arquivos.
+- **Dados reais:** os Parquets saíram idênticos aos da cópia, a reexecução fez
+  skip e nada fora de `teammate_comparison` mudou.
+- **Ruff** aprovado.
+
+**Limitações.**
+
+- As diferenças (0,03–0,17 s) são menores que a incerteza de uma passagem isolada
+  (0,28–0,64 s) e só se sustentam pela consistência em muitos registros.
+- A referência usa outros pilotos do mesmo circuito; não é previsão para uma
+  curva desconhecida.
+- A e B usam só passagens com freio. Na média-alta, os pares prioritários não têm
+  registros suficientes.
+- O AUC mede quão distinguíveis os companheiros são, não quem pilota melhor. As
+  diferenças não foram relacionadas ao tempo de volta.
+- F1 e F2 usam só baixa, média-baixa e média, com 12 a 42 registros por
+  categoria; com Holm, poucos testes individuais são significativos.
+- Em ALB–SAI, a transferência para a média-baixa depende de 7 registros de
+  média-alta no treino: sem eles, o AUC cairia de 0,67 para 0,51.
+- Os resultados valem para a classificação de 2026, com 17 circuitos.
 
 ## Uso por Python
 

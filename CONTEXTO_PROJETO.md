@@ -8,6 +8,175 @@ do chat. O [README](README.md) documenta o uso; o código define o comportamento
 implementado. Confirme o estado dos arquivos antes de tratar números históricos
 como resultados atuais.
 
+## Etapa 7B — comparação entre companheiros de equipe, concluída (2026-11-13)
+
+**Decisão do usuário:** a 7B não usa GMM, que não era obrigatório no TCC. A
+proposta do GPT (GMM global sobre medianas piloto × complexo) foi revista com
+testes em memória, sem gravar nada no projeto:
+- **GMM nas 2.276 observações piloto × complexo**, com features relativas à
+  mediana do complexo:
+  - BIC de 19.233, 18.145, 18.083, 18.124 e 18.074 para k de 1 a 5;
+  - os componentes tinham médias perto de zero e só separavam dispersão e cauda
+    (curtose de 6,4 no início e 9,4 na recuperação);
+  - ARI de 0,22 a 0,28 entre sementes;
+  - num controle com dados t de Student de mesmo tamanho, o BIC também escolheu
+    k=4.
+- **GMM em 73 perfis piloto × categoria:** o BIC escolheu k=1.
+- **Sinal de piloto:** existe e é persistente entre rounds pares e ímpares
+  (correlação de 0,71 a 0,92 nesse teste).
+
+O desenho adotado foi o prompt da 7B escrito nesta conversa, com três pontos
+metodológicos do GPT incorporados:
+- referência sem o par, com o scaler ajustado só no treino;
+- permutação em blocos por round, com retreino, e correção de Holm;
+- interpretação associativa.
+
+**Erro corrigido:** a primeira permutação em memória embaralhou os rótulos linha a
+linha, sem retreinar o modelo, e deu p-valores otimistas. O teste refeito mostrou
+que o acaso já alcança AUC de cerca de 0,6 com essa estrutura de dados.
+
+Código (algoritmo e schema na versão 1):
+- **Pacote:** `src/f1_analysis/ml/teammate_comparison/` (parameters, schema,
+  dataset, analysis, pipeline, cli), mais `scripts/compare_teammates.py`.
+- **Passagens válidas:** com freio, com as três features e nas categorias de
+  baixa a média-alta.
+- **Observação:** mediana de pelo menos 2 passagens por piloto × registro.
+- **Referência:** mediana de pelo menos 5 outros pilotos, sem o par.
+- **Pares:** por round, pela coluna `Team`.
+  - Analisados com pelo menos 20 registros e 5 rounds em comum.
+  - Prioritários com orientação fixa (NOR–PIA, RUS–ANT, HAM–LEC); os demais em
+    ordem alfabética.
+- **Análises:**
+  - A: diferença pareada, com IC por bootstrap de rounds (2.000 reamostragens);
+  - B: regressão logística com validação deixando um round de fora, AUC,
+    permutação em blocos por round (1.000) e Holm por escopo;
+  - C: freio × alívio, em todas as categorias, inclusive a alta;
+  - D: R² de ANOVA (equipe e piloto) e correlação entre rounds pares e ímpares;
+  - E: sensibilidade sem os rounds 2 e 3 (Xangai e Suzuka) e só com o Q1;
+  - F (acrescentada a pedido do usuário, para o K-Means servir além de descrever
+    as curvas), só no escopo principal:
+    - F1, heterogeneidade: amplitude das medianas de A − B entre as categorias
+      com pelo menos 10 registros, com nulo embaralhando a categoria dentro de
+      cada round e Holm entre os 33 testes de pares × features;
+    - F2, transferência: AUC na categoria com o modelo treinado com todas as
+      categorias e sem ela, com permutação em blocos por round e Holm entre os 33
+      testes de pares × categorias.
+- **Execução:**
+  - sementes por análise via crc32 do rótulo;
+  - permutações sorteadas antes e rodadas em paralelo com joblib (`--n-jobs`, fora
+    do fingerprint);
+  - a 7B confere o recibo e o produto da 7A, a implementação atual da 7A e as
+    saídas da Etapa 6 como a 7A as consumiu; qualquer divergência gera `partial`
+    com produtos vazios.
+
+Persistido em `data/processed/teammate_comparison/season=2026/Q/`:
+- **Produtos:** seis Parquets (4.940 observações, 640 diferenças, 42 linhas de
+  classificador, 812 de freio × alívio, 33 de heterogeneidade e 44 de
+  transferência), mais `processing.json`.
+- **Pares:** 11 analisados (um por equipe), com 63 a 107 registros. BEA–HIR,
+  LIN–TSU e LAW–VER ficam fora, com 1 ou 2 rounds cada.
+- **Contexto:** correlação entre rounds pares e ímpares de 0,92 (início), 0,86
+  (frenagem) e 0,93 (recuperação), em 22 pilotos. R² da equipe de 0,13 a 0,18 e do
+  piloto de 0,18 a 0,21.
+- **Classificador, escopo principal:** 10 dos 11 pares com Holm abaixo de 0,05.
+  - AUC: COL–GAS 0,777, BOT–PER 0,741, RUS–ANT 0,722, NOR–PIA 0,718, HAD–VER
+    0,708, LAW–LIN 0,679, BEA–OCO 0,658, BOR–HUL 0,634, ALB–SAI 0,621, HAM–LEC
+    0,605 e ALO–STR 0,534 (p de 0,293).
+  - O p95 nulo fica entre 0,58 e 0,64.
+- **Diferenças pareadas dos pares prioritários** (A − B, com IC de 95%):
+  - **NOR–PIA:**
+    - recuperação de −0,135 s (−0,211 a −0,090), com NOR mais rápido em 75% dos
+      registros;
+    - frenagem de −0,100 s (−0,180 a 0,001), e −0,161 s na baixa.
+  - **RUS–ANT:**
+    - recuperação de −0,170 s (−0,281 a −0,121), em 77% dos registros;
+    - frenagem de +0,089 s (0,014 a 0,150).
+  - **HAM–LEC:**
+    - frenagem de +0,249 s na baixa (0,040 a 0,328);
+    - recuperação de −0,080 s no total (−0,165 a −0,010), com −0,230 na média e
+      +0,065 na baixa.
+- **Freio × alívio:** 12 registros com diferença de pelo menos 50 pontos.
+  Exemplos: NOR–PIA na Austrália T9/T10 (1 de 7 contra 7 de 7) e em Suzuka T3–T7
+  (0 de 3 contra 4 de 4).
+- **Sensibilidade:**
+  - sem Xangai e Suzuka, 8 pares significativos e AUCs com variação de no máximo
+    0,06;
+  - só com o Q1, 3 pares significativos (COL–GAS, BOT–PER, BEA–OCO) e HAD–VER sem
+    dados;
+  - o sentido das diferenças dos pares prioritários se mantém nos três escopos.
+- **Dependência da categoria (F):**
+  - F1: 7 de 33 testes com p nominal abaixo de 0,05 (5 de frenagem, 2 de
+    recuperação, nenhum de início). Só HAM–LEC na frenagem resiste a Holm (0,033):
+    +0,249, +0,141 e −0,050 s na baixa, média-baixa e média. A recuperação é
+    estável na maioria dos pares.
+  - F2: em 25 de 33 casos, |AUC com todas − AUC sem a categoria| ≤ 0,03 (mediana
+    da queda de −0,002). Exceções: HAM–LEC (0,068 na baixa e 0,059 na média) e
+    ALO–STR na média (0,122, par indistinguível). O AUC sem a categoria passa do
+    p95 nulo em 24 casos, mas com Holm só COL–GAS (baixa e média) fica abaixo de
+    0,05.
+
+Conferências não persistidas (scripts e cópia no scratchpad):
+- **Recontagem independente** dos três pares prioritários, sem `f1_analysis`.
+  Bateram exatamente:
+  - registros, valores relativos, medianas e porcentagens;
+  - diferenças por categoria;
+  - AUC (com validação própria e AUC por Mann-Whitney);
+  - taxa de freio na Austrália T9/T10;
+  - amplitude de F1 e AUCs de F2 dos pares prioritários e de ALB–SAI.
+- **Diferença em relação ao teste exploratório de F:** o teste anterior tirava a
+  média-alta do treino; o pacote a mantém, como no classificador principal. Para
+  ALB–SAI, isso muda o AUC sem a média-baixa de 0,51 para 0,67, o que mostra que
+  esse resultado é frágil. Nos outros pares, a diferença é pequena.
+- **Cópia:**
+  - resultados idênticos com 1 e 16 processos (com 50 permutações e, depois de F,
+    com 30);
+  - execução completa em cerca de 1,5 minuto antes de F e de 3m47s com F;
+  - acrescentar F não mudou nenhum byte dos quatro produtos anteriores;
+  - reexecução com skip;
+  - `partial` com produtos vazios para saída da Etapa 6 alterada, recibo da Etapa
+    6 alterado e produto da 7A alterado (este repetido depois de F, com os seis
+    produtos vazios);
+  - cada restauração voltou aos mesmos arquivos.
+- **Dados reais:**
+  - Parquets idênticos aos da cópia;
+  - reexecução com skip;
+  - nada fora de `teammate_comparison` mudou.
+- **Ruff:** aprovado.
+
+**Notebook:** `notebooks/step_7b_teammate_comparison.ipynb` (10 células de código,
+5 figuras), executado sem erros e preservando raw/processed. Ele contém:
+- integridade e consistência interna (medianas recalculadas das observações e Holm
+  conferido);
+- cobertura e contexto;
+- gráfico de intervalos dos pares prioritários por categoria;
+- histogramas da recuperação por registro;
+- AUC contra o p95 nulo e coeficientes;
+- dependência da categoria: medianas por categoria (F1) e AUC com e sem a
+  categoria no treino (F2);
+- freio × alívio;
+- sensibilidades e conclusões.
+
+Limitações:
+- os resultados são associativos: acerto, pneus e seleção de voltas não são
+  controlados;
+- as diferenças (0,03–0,17 s) são menores que a incerteza de uma passagem isolada
+  (0,28–0,64 s);
+- a referência usa outros pilotos do mesmo circuito;
+- A e B usam só passagens com freio, e a média-alta não tem dados para os pares
+  prioritários;
+- não há relação com o tempo de volta;
+- F1 e F2 têm pouco poder por categoria (12 a 42 registros), e a transferência de
+  ALB–SAI depende de 7 registros de média-alta.
+
+Pendências (não são ordens):
+- redação dos resultados no TCC;
+- relacionar as diferenças com o desempenho, que é o objetivo secundário de
+  previsão entre companheiros;
+- Xangai como complementar, já coberto pela sensibilidade.
+
+README atualizado (introdução, árvore, dependências, seção da 7B e nota na 7A).
+Versionado no commit `7B: teammate comparison with paired differences and classifier`.
+
 ## Etapa 7A versão 2 — 17 circuitos e k=5 (2026-11-13)
 
 Pedido do usuário: implementar o prompt do GPT "Atualização da Etapa 7A — K-Means
@@ -153,10 +322,9 @@ Decisão (k=5) e motivos:
 Custos aceitos: silhouette e ARI mediano menores, 32 registros perto da fronteira
 e uma categoria alta praticamente sem intervenção.
 
-Consequências registradas para a 7B (não implementadas):
-- a alta (acima de ~273 km/h) fica fora do GMM ou é tratada à parte;
-- o GMM trabalha com baixa, média-baixa, média e média-alta;
-- `NearBoundary` serve para sensibilidade.
+Consequências registradas para a 7B: a alta (acima de ~273 km/h) fica fora das
+análises principais, e baixa, média-baixa, média e média-alta são usadas. A 7B
+acabou implementada sem GMM (seção acima); a alta entra só em freio × alívio.
 
 Limitações:
 - a feature é única;
@@ -168,7 +336,7 @@ Limitações:
   não é detectado (comportamento anterior, mantido).
 
 Pendências (não são ordens):
-- Etapa 7B (GMM) com as quatro categorias e decisão sobre a alta;
+- Etapa 7B: concluída, sem GMM (seção acima);
 - Xangai como circuito complementar, como Suzuka;
 - marcadores para Madri e Kuala Lumpur, que exigiriam outra fonte de geometria e
   estão fora do escopo.
@@ -1412,6 +1580,14 @@ existentes não foram alterados.
     persistido passou a usar os 17 circuitos com k=5, escolhido pelo usuário,
     documentado em `notebooks/step_7a_k5_vs_k3.ipynb`. A categoria alta (pé
     embaixo) deve ficar fora do GMM ou ser tratada à parte na 7B.
+21. Em 2026-11-13, o GMM foi descartado para a 7B, por decisão do usuário: os
+    testes em memória mostraram componentes que só modelavam dispersão e cauda e
+    nenhum grupo nos perfis de piloto. A 7B passou a comparar companheiros nos
+    mesmos complexos, com diferença pareada, um classificador logístico por par
+    (validação por round e permutação em blocos), freio × alívio e
+    sensibilidades. Resultado: 10 de 11 pares distinguíveis. A análise F usa as
+    categorias do K-Means para mostrar que a assinatura de cada piloto se
+    transfere entre tipos de curva, com HAM–LEC como exceção.
 
 ## Estado implementado
 
