@@ -1,12 +1,180 @@
 # Contexto e histórico resumido — F1 Analysis
 
-Última atualização: 2026-11-12.
+Última atualização: 2026-11-13.
 
 Este arquivo conserva o contexto de trabalho do TCC para retomadas em outra
 conversa. É um resumo de decisões e resultados, não uma transcrição integral
 do chat. O [README](README.md) documenta o uso; o código define o comportamento
 implementado. Confirme o estado dos arquivos antes de tratar números históricos
 como resultados atuais.
+
+## Etapa 7A versão 2 — 17 circuitos e k=5 (2026-11-13)
+
+Pedido do usuário: implementar o prompt do GPT "Atualização da Etapa 7A — K-Means
+com os circuitos elegíveis da temporada 2026" com os ajustes A–F da revisão, mas
+com **k=5 como principal** no lugar de k=3, e documentar num notebook por que k=5
+e não k=3. O prompt pedia para não fazer commit e não iniciar a 7B.
+
+Código (algoritmo versão 2; o schema do Parquet continua na versão 1):
+- **`parameters.py`:** `ALGORITHM_VERSION = "2"` e `n_clusters = 5` por padrão.
+- **`pipeline.py`:**
+  - `_load_round` confere toda a cadeia (recibo e saída da Etapa 6, recibo 5.3B,
+    `corner_complexes` e recibo da 5.3A, este novo) antes de olhar o status. Ele
+    devolve `available`, `no_contribution` (com motivo) ou
+    `unavailable_or_stale`.
+  - `_missing_contribution` só aceita dois motivos:
+    - `no_circuit_markers`: Etapa 6 sem `success`, 5.3A com
+      `circuit_unavailable`, sem hash do circuito, arquivo bruto do circuito
+      ainda ausente, e 5.3A e Etapa 6 vazias;
+    - `no_push_laps`: Etapa 6 em `success`, 5.3A com `selected_laps = 0`, e as
+      duas vazias.
+
+    Qualquer outro caso continua `unavailable_or_stale` e gera `partial`, sem
+    treino e sem modelo.
+  - Mudança de comportamento: um round `success` vazio, mas com voltas
+    selecionadas, agora bloqueia o treino. Antes, passava como `available` com 0
+    registros.
+  - O recibo ganhou `rounds_without_contribution`. `source_limitations` agora só
+    lista as fontes que bloqueiam, e a metodologia descreve a regra dos rounds e
+    a justificativa de k=5. Os recibos dos rounds sem contribuição entram no
+    fingerprint.
+
+Persistido em `data/processed/corner_categories/season=2026/Q/`, substituindo o
+modelo de 4 circuitos. A cópia da v1 ficou só no scratchpad, que é temporário.
+- **Recibo:** `success`, 189 registros e 188 classificados. Só Mônaco T5–T8 fica
+  `insufficient_data`, com 4 pilotos e 9 passagens.
+- **Hashes:** Parquet `9a30f1ec…`, modelo `8e6a17bd…`.
+- **Rounds sem contribuição:** 14 e 16 (`no_circuit_markers`) e 20
+  (`no_push_laps`).
+- **Avaliação de k** (scikit-learn):
+
+  | k | Silhouette | Inércia | Tamanhos | Limites (km/h) |
+  | --- | ---: | ---: | --- | --- |
+  | 2 | 0,674 | 224.281 | 95/93 | 183 |
+  | 3 | 0,609 | 108.531 | 84/50/54 | 156/240 |
+  | 4 | 0,563 | 66.904 | 71/32/48/37 | 133/197/260 |
+  | 5 (escolhido) | 0,565 | 40.021 | 43/41/34/44/26 | 109/160/219/273 |
+
+- **Categorias com k=5** (complexos/grupos/passagens):
+
+  | Categoria | Centroide | Registros | Faixa | Composição |
+  | --- | ---: | ---: | --- | --- |
+  | baixa | 88 km/h | 43 | 66–108 | 26/17/0 |
+  | média-baixa | 129 km/h | 41 | 110–155 | 27/14/0 |
+  | média | 190 km/h | 34 | 160–217 | 18/8/8 |
+  | média-alta | 247 km/h | 44 | 224–271 | 10/3/31 |
+  | alta | 299 km/h | 26 | 276–342 | 1/0/25 |
+
+- **Fronteira:** 32 registros perto dela (17%), de 6 a 10 por limite.
+
+Conferências não persistidas (scripts e cópia no scratchpad):
+- **Recontagem independente.** Sem `f1_analysis` nem o scikit-learn, com o ótimo
+  exato do K-Means 1D por programação dinâmica.
+  - k=5, k=2 e k=4 bateram em tudo: inércia, silhouette, tamanhos, centroides,
+    limites, categorias, IQR, `NearBoundary` e categoria × `RowType`.
+  - **Em k=3, o scikit-learn parou num ótimo local.** A partição dele é 84/50/54
+    e a ótima é 84/49/55; a inércia fica 0,01% acima. A diferença é Melbourne T5
+    (240 km/h), sobre o limite superior: 240,27 km/h no scikit-learn e 239,56 no
+    ótimo.
+- **Cópia:**
+  - a primeira execução deu `success`, com os três rounds sem contribuição;
+  - sem mudança, fez skip, e `--force` gerou os mesmos arquivos;
+  - geraram `partial`, sem modelo: um arquivo de circuito criado para Madri, o
+    recibo 5.3A de Interlagos alterado, `success` forjado na Etapa 6 de Kuala
+    Lumpur e o hash de saída dela divergente;
+  - a restauração voltou aos arquivos idênticos;
+  - `--n-clusters 3` regenerou, e o padrão restaurou o k=5;
+  - um espaço acrescentado ao recibo de Kuala Lumpur mudou o fingerprint e
+    retreinou com resultado idêntico, o que é correto, porque o conteúdo não
+    mudou.
+- **Dados reais:**
+  - o retreino gerou Parquet e modelo idênticos aos da cópia;
+  - rodar de novo fez skip;
+  - só `corner_categories` mudou em `data/`.
+- **Versão 1:** reconstruída em memória com as funções do pacote (rounds 1, 3,
+  13 e 18, k=3), ela reproduziu o produto da v1 guardado antes do retreino. Os 43
+  registros têm as mesmas velocidades, categorias, `ClusterId` e
+  `NearBoundary`, e a avaliação de k = 2 a 5 é idêntica.
+- **Ruff:** aprovado (o único aviso de formatação é o bloco antigo do README).
+
+Notebooks (executados sem erros; raw/processed preservados):
+- **Novo: `notebooks/step_7a_k5_vs_k3.ipynb`** (9 células de código, 4 figuras),
+  que documenta a escolha. Ele lê o produto persistido, reproduz a avaliação do
+  recibo e monta k=3 em memória com `evaluate` e `classify`.
+  - **Distribuição contínua:** o maior vazio entre 100 e 300 km/h tem 8,8 km/h, e
+    o antigo vazio de 127–150 km/h tem 15 registros.
+  - **Bootstrap pareado** (as mesmas 300 reamostragens, semente 7):
+
+    | Medida | k=3 | k=5 |
+    | --- | ---: | ---: |
+    | ARI mediano | 0,96 | 0,91 |
+    | ARI p10 | 0,68 | 0,68 |
+    | Registros que mudam (mediana/p90) | 3/27 | 7/29 |
+    | Desvio dos limites (km/h) | 7,6 e 9,4 | 5,6–7,6 |
+
+  - **Retirada de um circuito:** o máximo é 17 em k=3 (Silverstone) e 11 em k=5
+    (Miami; Spa muda 10).
+  - **Utilidade para a 7B:**
+    - com k=5, quatro categorias têm de 921 a 3.263 passagens com intervenção, e
+      a alta tem 63, em 4 registros;
+    - com k=3, a alta tem 337, em 15 registros;
+    - nos pares prioritários, cada piloto tem de 43 a 212 passagens em cada uma
+      das quatro primeiras categorias de k=5, e de 0 a 4 na alta.
+  - **Fronteira:** 16 registros perto dela em k=3, contra 32 em k=5.
+- **Reescrito: `notebooks/step_7a_kmeans_corner_categories.ipynb`** (12 células
+  de código, 4 figuras), que valida a versão 2:
+  - integridade, com a prova dos rounds sem contribuição refeita a partir dos
+    recibos;
+  - dataset, distribuição, partições, categorias, circuitos e fronteira;
+  - robustez: a agregação alternativa muda no máximo 4,5 km/h e nenhuma
+    categoria; nenhum circuito passa de 16% numa categoria, exceto Silverstone,
+    com 23% da alta;
+  - comparação com a v1, reconstruída em memória: da alta, 13 registros vão para
+    a média-alta e 4 ficam na alta;
+  - preparação para a 7B, com figura dos pares prioritários. ANT tem menos
+    passagens que RUS na baixa e na média-baixa (320 contra 394), e 40 dessas 74
+    vêm de Baku.
+- **Corrigido: `notebooks/season_2026/season_2026_step_7a_kmeans_all_circuits.ipynb`.**
+  - A referência de 4 circuitos agora é reconstruída em memória, conferida contra
+    os valores documentados.
+  - Ganhou uma nota de cronologia.
+  - A leitura de estabilidade foi corrigida: o p10 de k=5 também é 0,68.
+  - Foi reexecutado.
+- **`notebooks/season_2026/season_2026_pipeline_coverage.ipynb`:** só o texto da
+  conclusão mudou. Não foi reexecutado, porque as saídas não dependem da 7A.
+
+Decisão (k=5) e motivos:
+- a distribuição é contínua, então não há grupos naturais;
+- k=5 dá quatro categorias com material para o GMM, contra duas em k=3;
+- os limites são mais estáveis em km/h;
+- k=5 depende menos de um único circuito;
+- as cinco categorias refinam as três de k=3.
+
+Custos aceitos: silhouette e ARI mediano menores, 32 registros perto da fronteira
+e uma categoria alta praticamente sem intervenção.
+
+Consequências registradas para a 7B (não implementadas):
+- a alta (acima de ~273 km/h) fica fora do GMM ou é tratada à parte;
+- o GMM trabalha com baixa, média-baixa, média e média-alta;
+- `NearBoundary` serve para sensibilidade.
+
+Limitações:
+- a feature é única;
+- as categorias são relativas aos 17 circuitos;
+- Xangai e Suzuka têm canais congelados;
+- o peso de cada circuito vem do número de registros (de 5 a 16);
+- não há validação externa;
+- a 7A só enxerga rounds com recibo da Etapa 6, então um round nunca processado
+  não é detectado (comportamento anterior, mantido).
+
+Pendências (não são ordens):
+- Etapa 7B (GMM) com as quatro categorias e decisão sobre a alta;
+- Xangai como circuito complementar, como Suzuka;
+- marcadores para Madri e Kuala Lumpur, que exigiriam outra fonte de geometria e
+  estão fora do escopo.
+
+README atualizado (seções da 7A e da temporada). Versionado no commit
+`7A v2: all eligible 2026 circuits with k=5`.
 
 ## Temporada 2026 completa — coleta, cobertura e teste do K-Means (2026-11-13)
 
@@ -40,8 +208,9 @@ Persistido no projeto (dados ignorados pelo Git):
 - **Comparabilidade:** os pares prioritários são comparáveis em quase todos os
   registros. Exceções: RUS–ANT em Baku (0 de 15, ANT tem só 1 push lap) e em
   Xangai (7 de 11).
-- **Modelo da 7A:** o persistido (`corner_categories`) **não foi alterado**;
-  continua o de 4 circuitos.
+- **Modelo da 7A:** nesta etapa, o persistido (`corner_categories`) não foi
+  alterado e continuou o de 4 circuitos. Depois, ele foi substituído pela versão
+  2 (seção acima).
 
 Somente nos notebooks `notebooks/season_2026/season_2026_pipeline_coverage.ipynb`
 (8 células de código, 1 figura) e
@@ -73,21 +242,20 @@ segundo recalcula a 7A em memória com as funções do pacote (`_load_round`,
 Conferência não persistida: o mesmo teste rodou antes numa cópia no scratchpad,
 com o pipeline da 7A, e deu números idênticos.
 
-**Atenção:** não rodar `train_corner_categories --season 2026` no projeto principal
-antes dessa decisão. Com Madri e Kuala Lumpur `partial`, a 7A gravaria um produto
-`partial` sem treino e removeria o `kmeans_model.joblib` de 4 circuitos. Os dados
-podem ser regenerados, mas o modelo documentado se perderia até um novo treino.
-
-Pendências (não são ordens):
-- decidir como a 7A trata rounds sem marcadores, que hoje impedem o treino com a
-  temporada completa;
-- escolher entre k=3 e k=5 se a análise for adotada com todos os circuitos;
-- tratar Xangai como complementar, como Suzuka.
+O alerta de não rodar `train_corner_categories` antes de decidir os rounds sem
+marcadores ficou resolvido na versão 2 da 7A (seção acima). Lá também estão as
+decisões sobre o tratamento desses rounds e sobre k=5. Continua pendente tratar
+Xangai como complementar, como Suzuka.
 
 Notebooks e documentação versionados no commit
 `Season 2026: pipeline coverage and all-circuits K-Means test`.
 
-## Etapa 7A — categorias de velocidade com K-Means, concluída (2026-11-13)
+## Etapa 7A versão 1 — 4 circuitos e k=3 (2026-11-13, substituída)
+
+Esta seção registra a primeira versão. O produto persistido hoje é o da versão 2,
+com 17 circuitos e k=5 (seção no topo). Os números abaixo valem para a v1, que o
+notebook oficial reconstrói em memória para comparação.
+
 
 Implementada a partir do prompt do GPT, com os 7 ajustes da revisão e k=5
 acrescentado à avaliação a pedido do usuário.
@@ -1239,6 +1407,11 @@ existentes não foram alterados.
     Lumpur não têm marcadores; São Paulo não tem push laps. O K-Means com todos os
     circuitos foi testado só em memória; o modelo persistido da 7A continua com 4
     circuitos.
+20. Em 2026-11-13, a 7A passou à versão 2. Rounds sem contribuição comprovada
+    (sem marcadores ou sem push laps) deixaram de bloquear o treino. O modelo
+    persistido passou a usar os 17 circuitos com k=5, escolhido pelo usuário,
+    documentado em `notebooks/step_7a_k5_vs_k3.ipynb`. A categoria alta (pé
+    embaixo) deve ficar fora do GMM ou ser tratada à parte na 7B.
 
 ## Estado implementado
 

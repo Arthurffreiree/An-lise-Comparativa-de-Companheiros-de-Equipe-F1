@@ -47,16 +47,53 @@ def _round_number(path):
     return int(path.parts[-3].removeprefix("round="))
 
 
+def _complexes_receipt(regions_receipt, root):
+    """Recibo 5.3A exatamente como consumido pela 5.3B (hash conferido)."""
+    reference = regions_receipt["source_inputs"]["corner_complexes"]
+    provenance, content = _read(root / reference["path"], root)
+    if content is None or provenance["sha256"] != reference["sha256"]:
+        raise ValueError("Recibo 5.3A difere do consumido pela 5.3B")
+    return provenance, json.loads(content)
+
+
+def _missing_contribution(success, complexes_receipt, root, structures, frame):
+    """Motivo comprovado de um round sem registros; None se o round contribui.
+
+    no_circuit_markers: a 5.3A declara circuit_unavailable, o circuito bruto continua ausente
+    e 5.3A e Etapa 6 estão vazias (a Etapa 6 fica partial). no_push_laps: Etapa 6 em success,
+    5.3A sem voltas selecionadas e ambas vazias. Qualquer outro caso bloqueia o treino.
+    """
+    empty = not structures and not len(frame)
+    if success and not empty:
+        return None
+    if success and empty and complexes_receipt.get("selected_laps") == 0:
+        return "no_push_laps"
+    circuit = complexes_receipt["circuit_input"]
+    if (
+        not success
+        and empty
+        and "circuit_unavailable" in complexes_receipt.get("source_limitations", [])
+        and circuit.get("sha256") is None
+        and not (root / circuit["path"]).exists()
+    ):
+        return "no_circuit_markers"
+    raise ValueError(
+        "Etapa 6 sem status success" if not success else "Round vazio sem motivo comprovado"
+    )
+
+
 def _load_round(folder, root):
-    """Etapa 6 atual (recibo, saída, schema, implementação) e registros 5.3A pela cadeia."""
+    """Etapa 6 atual (recibo, saída, schema, implementação) e registros 5.3A pela cadeia.
+
+    Status: available (contribui com registros), no_contribution (sem marcadores de circuito
+    ou sem push laps, com motivo) ou unavailable_or_stale (bloqueia o treino).
+    """
     provenance, content = _read(folder / "processing.json", root)
     provenance["round"] = _round_number(folder / "processing.json")
     try:
         if content is None:
             raise ValueError("Recibo da Etapa 6 ausente ou ilegível")
         receipt = json.loads(content)
-        if receipt.get("status") != "success":
-            raise ValueError("Etapa 6 sem status success")
         versions = receipt.get("algorithm_version"), receipt.get("schema_version")
         if versions != (features.ALGORITHM_VERSION, features.SCHEMA_VERSION):
             raise ValueError("Versões da Etapa 6 incompatíveis")
@@ -90,8 +127,19 @@ def _load_round(folder, root):
             raise ValueError("Schema da 5.3A incompatível")
         provenance["complex_regions"] = regions_provenance
         provenance["corner_complexes"] = structures_provenance
+        complexes_provenance, complexes_receipt = _complexes_receipt(regions_receipt, root)
+        provenance["corner_complexes_receipt"] = complexes_provenance
+        structures = parquet.read(columns=STRUCTURE_COLUMNS).to_pylist()
+        frame = feature_frame(table)
+        # Round sem registros só passa com motivo comprovado; entra no recibo e no fingerprint.
+        missing = _missing_contribution(
+            receipt.get("status") == "success", complexes_receipt, root, structures, frame
+        )
+        if missing:
+            provenance.update(status="no_contribution", reason=missing)
+            return provenance, None, None
         provenance["status"] = "available"
-        return provenance, feature_frame(table), parquet.read(columns=STRUCTURE_COLUMNS).to_pylist()
+        return provenance, frame, structures
     except (KeyError, ValueError, TypeError, OSError, AttributeError) as exc:
         provenance.update(status="unavailable_or_stale", reason=str(exc))
         return provenance, None, None
@@ -146,7 +194,14 @@ def train_corner_categories(season, *, force=False, settings=None, parameters=No
             features_by_round[provenance["round"]] = frame
             structures_by_round[provenance["round"]] = structures
     source_limitations = [
-        f"round={s['round']}:unavailable_or_stale" for s in sources if s["status"] != "available"
+        f"round={s['round']}:unavailable_or_stale"
+        for s in sources
+        if s["status"] == "unavailable_or_stale"
+    ]
+    without_contribution = [
+        {"round": s["round"], "reason": s["reason"]}
+        for s in sources
+        if s["status"] == "no_contribution"
     ]
     package_src = Path(inspect.getfile(Settings)).resolve().parents[2]
     implementation = {
@@ -242,6 +297,7 @@ def train_corner_categories(season, *, force=False, settings=None, parameters=No
         output_sha256=output_hashes,
         output_rows={OUTPUT: table.num_rows},
         source_limitations=source_limitations,
+        rounds_without_contribution=without_contribution,
         rounds={
             str(r): {
                 "records": sum(row["Round"] == r for row in rows),
@@ -289,8 +345,13 @@ def train_corner_categories(season, *, force=False, settings=None, parameters=No
             "piloto), depois mediana das medianas; dispersão = IQR das medianas dos pilotos",
             "coverage": "Registro elegível com min_valid_passages e min_valid_drivers; senão "
             "insufficient_data, sem cluster",
+            "rounds": "Todo round da temporada com recibo da Etapa 6 é conferido. Sem "
+            "contribuição comprovada (no_circuit_markers: 5.3A com circuit_unavailable, circuito "
+            "bruto ausente e cadeia vazia; no_push_laps: 5.3A sem voltas selecionadas), o round "
+            "fica no recibo e no fingerprint sem registros; qualquer outra falha bloqueia o treino",
             "model": "KMeans 1D em km/h, sem scaler; k avaliados com inércia e silhouette; "
-            "escolha por n_clusters, com interpretação",
+            "escolha por n_clusters (k=5: estabilidade dos limites e cobertura de intervenções "
+            "para a 7B, com a distribuição contínua dos 17 circuitos)",
             "categories": "Nomes pela ordem dos centroides, depois do treino; ClusterId é o "
             "rótulo original do modelo",
             "near_boundary": "Distância ao limite mais próximo (ponto médio entre centroides) "

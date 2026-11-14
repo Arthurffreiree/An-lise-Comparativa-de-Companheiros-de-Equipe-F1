@@ -2,7 +2,8 @@
 
 from dataclasses import dataclass
 
-ALGORITHM_VERSION = "1"
+# Versão 2: rounds sem contribuição comprovada não bloqueiam o treino; k=5 por padrão.
+ALGORITHM_VERSION = "2"
 SCHEMA_VERSION = "1"
 # Nomes atribuídos depois do treinamento, na ordem crescente dos centroides.
 CATEGORY_NAMES = {
@@ -15,7 +16,8 @@ CATEGORY_NAMES = {
 
 @dataclass(frozen=True)
 class CategoryParameters:
-    n_clusters: int = 3
+    # k=5 escolhido com os 17 circuitos de 2026 (notebooks/step_7a_k5_vs_k3.ipynb).
+    n_clusters: int = 5
     random_state: int = 42
     n_init: int = 20
     # Valores de k comparados no recibo; a escolha é n_clusters, decidida com interpretação.
