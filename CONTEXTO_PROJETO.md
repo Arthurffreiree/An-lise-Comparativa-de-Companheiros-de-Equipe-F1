@@ -8,6 +8,85 @@ do chat. O [README](README.md) documenta o uso; o código define o comportamento
 implementado. Confirme o estado dos arquivos antes de tratar números históricos
 como resultados atuais.
 
+## Temporada 2026 completa — coleta, cobertura e teste do K-Means (2026-11-13)
+
+Pedido do usuário: baixar todos os circuitos de 2026 já disputados, processá-los
+com o pipeline existente (que descarta voltas, trechos e segmentos inválidos) e
+testar o K-Means de novo. Pelo calendário do FastF1, a classificação dos rounds 1
+a 20 já aconteceu. Nenhum código, parâmetro ou limiar foi alterado.
+
+Persistido no projeto (dados ignorados pelo Git):
+- **Coleta dos 15 rounds novos** (2, 4–12, 14–17, 19): `collect_data` (Q) →
+  `process_qualifying` → `collect_push_telemetry` → complemento do circuito
+  (`collect_circuit` com a sessão em cache + `collect_event`). Todos têm push
+  laps (71 a 121); a autenticação F1 TV funcionou.
+- **Etapas 4.1 → 6 com `--all`:** os rounds 1, 3, 13, 18 e 20 fizeram skip. 17
+  circuitos chegam à Etapa 6 em `success`, com 1.567 push laps, 17.054 passagens
+  e 189 registros.
+- **Fora:**
+  - Madri (14) e Kuala Lumpur (16), sem marcadores de curva na fonte do FastF1
+    ("Failed to load circuit info", `circuit_unavailable`): 5.1 inexistente e
+    5.3A, 5.3B e 6 `partial`, vazias;
+  - São Paulo (20), molhado e sem push laps.
+- **Observações por circuito:**
+  - o recibo da 4.1 fica `partial` em todos os rounds com push laps, como antes;
+  - Xangai tem a 5.3A `partial`, com as etapas seguintes em `success`;
+  - México tem só 5 registros (sequências T1–T3, T4–T6, T7–T11 e T12–T16, mais
+    a T17);
+  - Monza já não tinha `Distance` no circuito bruto, sem bloquear a 5.1.
+- **Qualidade:** Xangai concentra canais congelados (191 trechos em 72 voltas,
+  32% das passagens `insufficient_data`), como Suzuka (27%). Nos outros
+  circuitos, as passagens insuficientes ficam entre 4% e 9%.
+- **Comparabilidade:** os pares prioritários são comparáveis em quase todos os
+  registros. Exceções: RUS–ANT em Baku (0 de 15, ANT tem só 1 push lap) e em
+  Xangai (7 de 11).
+- **Modelo da 7A:** o persistido (`corner_categories`) **não foi alterado**;
+  continua o de 4 circuitos.
+
+Somente nos notebooks `notebooks/season_2026/season_2026_pipeline_coverage.ipynb`
+(8 células de código, 1 figura) e
+`notebooks/season_2026/season_2026_step_7a_kmeans_all_circuits.ipynb` (9
+células, 4 figuras). Ambos rodaram sem erros e preservaram raw/processed. O
+segundo recalcula a 7A em memória com as funções do pacote (`_load_round`,
+`record_rows`, `evaluate`, `classify`):
+- **Dataset:** 188 registros elegíveis. Mônaco T5–T8 fica `insufficient_data`,
+  com 4 pilotos. Os 43 registros originais têm a mesma velocidade.
+- **Distribuição:** contínua; o vazio de 127–150 km/h sumiu.
+- **Silhouette e ARI mediano** (bootstrap de 300 reamostragens):
+
+  | k | Silhouette | ARI mediano | Mudam ao tirar um circuito (máx.) |
+  | --- | ---: | ---: | ---: |
+  | 2 | 0,674 | 0,98 | 1 |
+  | 3 | 0,609 | 0,96 | 17 (Silverstone) |
+  | 4 | 0,563 | 0,73 | 46 |
+  | 5 | 0,565 | 0,88 | 11 (Miami) |
+
+- **Limites:** k=3 em 156 e 240 km/h; k=5 em 109, 160, 219 e 273 km/h.
+- **Utilidade para a 7B:**
+  - com k=5, quatro categorias têm intervenção suficiente (921 a 3.263
+    passagens); a categoria mais rápida tem 63 passagens com intervenção, em 4
+    registros;
+  - com k=3, a alta tem 337 passagens com intervenção.
+- **Relatividade:** com os limites de 17 circuitos, 7 dos 43 registros originais
+  descem uma categoria.
+
+Conferência não persistida: o mesmo teste rodou antes numa cópia no scratchpad,
+com o pipeline da 7A, e deu números idênticos.
+
+**Atenção:** não rodar `train_corner_categories --season 2026` no projeto principal
+antes dessa decisão. Com Madri e Kuala Lumpur `partial`, a 7A gravaria um produto
+`partial` sem treino e removeria o `kmeans_model.joblib` de 4 circuitos. Os dados
+podem ser regenerados, mas o modelo documentado se perderia até um novo treino.
+
+Pendências (não são ordens):
+- decidir como a 7A trata rounds sem marcadores, que hoje impedem o treino com a
+  temporada completa;
+- escolher entre k=3 e k=5 se a análise for adotada com todos os circuitos;
+- tratar Xangai como complementar, como Suzuka.
+
+Notebooks e documentação versionados no commit
+`Season 2026: pipeline coverage and all-circuits K-Means test`.
+
 ## Etapa 7A — categorias de velocidade com K-Means, concluída (2026-11-13)
 
 Implementada a partir do prompt do GPT, com os 7 ajustes da revisão e k=5
@@ -1155,6 +1234,11 @@ existentes não foram alterados.
     K-Means 1D (k=3 escolhido entre 2 e 5, por interpretação e silhouette próximo
     do máximo), sem scaler, com limites aprendidos e marcação de fronteira. O
     scikit-learn entrou como extra `ml`.
+19. Em 2026-11-13, a pedido do usuário, a temporada 2026 inteira (rounds 1–20) foi
+    coletada e processada até a Etapa 6: 17 circuitos utilizáveis. Madri e Kuala
+    Lumpur não têm marcadores; São Paulo não tem push laps. O K-Means com todos os
+    circuitos foi testado só em memória; o modelo persistido da 7A continua com 4
+    circuitos.
 
 ## Estado implementado
 

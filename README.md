@@ -181,6 +181,9 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   ├── step_5_4_complex_associations.ipynb  # eventos e mínimos por passagem
 │   ├── step_6_driving_features.ipynb  # features, cobertura e companheiros
 │   ├── step_7a_kmeans_corner_categories.ipynb  # escolha de k e categorias
+│   ├── season_2026/
+│   │   ├── season_2026_pipeline_coverage.ipynb  # status, qualidade e cobertura por round
+│   │   └── season_2026_step_7a_kmeans_all_circuits.ipynb  # teste do K-Means com 17 circuitos
 │   ├── australia_2026/
 │   │   ├── australia_2026_collection_selection.ipynb
 │   │   ├── australia_2026_step_4_events.ipynb
@@ -3200,6 +3203,63 @@ Validação, sem gravar em `data/`:
   centroides e limites.
 - A categoria alta é quase toda de passagens sem intervenção.
 - Três registros ficam perto da fronteira.
+
+## Temporada 2026 completa — cobertura e teste do K-Means
+
+Em 2026-11-13, a classificação dos rounds de 2026 já disputados (1 a 20) foi
+coletada e processada até a Etapa 6 com as CLIs existentes, sem alterar código ou
+parâmetros. A sequência por round foi:
+
+1. `collect_data` (Q);
+2. `process_qualifying`;
+3. `collect_push_telemetry`;
+4. complemento do circuito com a sessão em cache;
+5. 4.1 → 6 com `--all`; os rounds já processados fizeram skip.
+
+- **Chegam às features:** 17 circuitos, com 1.567 push laps, 17.054 passagens e
+  189 registros estruturais.
+- **Ficam de fora:**
+  - Madri (14) e Kuala Lumpur (16), porque a fonte de geometria do FastF1 não tem
+    os marcadores de curva desses circuitos (`circuit_unavailable`); a Etapa 6
+    deles fica `partial` e vazia;
+  - São Paulo (20), com pista molhada e sem push laps.
+- **Qualidade:** Xangai, como Suzuka, concentra canais congelados (32% das
+  passagens `insufficient_data`) e deve ser tratado como circuito complementar.
+  Nos outros, as passagens insuficientes ficam entre 4% e 9%.
+
+O [notebook de cobertura](notebooks/season_2026/season_2026_pipeline_coverage.ipynb)
+mostra, por round:
+
+- o status de cada etapa e as exclusões;
+- a estrutura da 5.3A;
+- a qualidade da telemetria e a cobertura das features;
+- a comparabilidade dos pares de companheiros.
+
+O [teste do K-Means](notebooks/season_2026/season_2026_step_7a_kmeans_all_circuits.ipynb)
+recalcula a 7A em memória, com as funções do pacote, sobre os 188 registros
+elegíveis:
+
+| k | Silhouette | Centroides (km/h) | ARI mediano (bootstrap) | Mudam ao tirar um circuito (máx.) |
+| --- | ---: | --- | ---: | ---: |
+| 2 | 0,674 | 115/250 | 0,98 | 1 |
+| 3 | 0,609 | 108/203/277 | 0,96 | 17 |
+| 4 | 0,563 | 101/165/230/290 | 0,73 | 46 |
+| 5 | 0,565 | 88/129/190/247/299 | 0,88 | 11 |
+
+- **Distribuição:** ficou contínua; o vazio de 127–150 km/h desapareceu.
+- **k=5:** ficou muito mais estável que com 4 circuitos (ARI de 0,74 para 0,88) e
+  dá quatro categorias com intervenção suficiente para a 7B. A quinta categoria é
+  de curvas de pé embaixo.
+- **k=3:** mantém silhouette e ARI mediano maiores.
+- **Relatividade:** com os limites de 17 circuitos, 7 dos 43 registros do modelo
+  de 4 circuitos mudam de categoria sem mudar de velocidade.
+
+O modelo persistido da 7A **continua sendo o de 4 circuitos**. Hoje
+`train_corner_categories` não treina com a temporada completa, porque a 7A exige
+`success` em todos os rounds e Madri e Kuala Lumpur estão `partial`. Rodar o
+comando agora gravaria um produto `partial` e removeria o modelo de 4 circuitos.
+Adotar todos os circuitos exige decidir como tratar rounds sem marcadores e qual k
+usar.
 
 ## Uso por Python
 
