@@ -85,7 +85,7 @@ Persistido em `data/processed/teammate_comparison/season=2026/Q/`:
   - O p95 nulo fica entre 0,58 e 0,64.
 - **Diferenças pareadas dos pares prioritários** (A − B, com IC de 95%):
   - **NOR–PIA:**
-    - recuperação de −0,135 s (−0,211 a −0,090), com NOR mais rápido em 75% dos
+    - recuperação de −0,135 s (−0,211 a −0,090), com a de NOR mais curta em 75% dos
       registros;
     - frenagem de −0,100 s (−0,180 a 0,001), e −0,161 s na baixa.
   - **RUS–ANT:**
@@ -176,6 +176,20 @@ Pendências (não são ordens):
 
 README atualizado (introdução, árvore, dependências, seção da 7B e nota na 7A).
 Versionado no commit `7B: teammate comparison with paired differences and classifier`.
+
+**Revisão de redação (2026-11-14),** a partir de uma revisão do GPT, sem mudar código nem dados:
+- **Recuperação:** `RecoveryTimeSeconds` é o `TimeToFullThrottle` da 4.2, isto é, a duração da
+  reaplicação do acelerador até o pleno. Frases como "NOR volta ao acelerador 0,14 s antes"
+  estavam erradas e viraram "a recuperação de NOR é 0,14 s mais curta".
+- **F2:** AUC estável não prova equivalência. Dos 25 casos com queda de no máximo 0,03, 21
+  seguem acima do p95 nulo sem a categoria; em 10 combinações de par e categoria, nem o
+  modelo com todas as categorias passa do nulo.
+- **Carro:** a comparação entre companheiros reduz a influência do que a equipe compartilha,
+  sem eliminar acerto, pneus e condições. A diferença entre os R² de piloto e de equipe não
+  é uma parcela causada só pelo piloto.
+- **Q1:** a sensibilidade sugere que as diferenças não dependem só da combinação de
+  sessões, sem descartar a evolução da pista.
+- Notebook reexecutado; README atualizado. Versionado no commit `7B: wording review of results`.
 
 ## Etapa 7A versão 2 — 17 circuitos e k=5 (2026-11-13)
 
@@ -1586,8 +1600,9 @@ existentes não foram alterados.
     mesmos complexos, com diferença pareada, um classificador logístico por par
     (validação por round e permutação em blocos), freio × alívio e
     sensibilidades. Resultado: 10 de 11 pares distinguíveis. A análise F usa as
-    categorias do K-Means para mostrar que a assinatura de cada piloto se
-    transfere entre tipos de curva, com HAM–LEC como exceção.
+    categorias do K-Means para mostrar que, na maioria dos pares, tirar uma
+    categoria do treino não reduz de forma relevante o AUC (sem provar
+    equivalência), com HAM–LEC como exceção.
 
 ## Estado implementado
 

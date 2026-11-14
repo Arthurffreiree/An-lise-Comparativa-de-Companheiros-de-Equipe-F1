@@ -3351,11 +3351,13 @@ memória o modelo de 4 circuitos para a comparação.
 ## Etapa 7B — comparação de pilotagem entre companheiros de equipe
 
 A 7B compara como os dois pilotos de uma mesma equipe intervêm nas curvas:
-quando começam a intervenção, por quanto tempo freiam e quanto demoram para
-voltar ao acelerador pleno. A comparação é sempre feita nos mesmos complexos,
-dentro das categorias de velocidade da 7A. Os resultados são **associativos**:
-comparar companheiros elimina o carro, mas não o acerto, os pneus, a evolução da
-pista ou a seleção das voltas.
+quando começam a intervenção, por quanto tempo freiam e quanto tempo levam da
+reaplicação do acelerador até o pleno (o tempo de recuperação, `RecoveryTimeSeconds`;
+não é o instante em que o piloto volta ao acelerador). A comparação é sempre feita
+nos mesmos complexos, dentro das categorias de velocidade da 7A. Os resultados
+são **associativos**: comparar companheiros reduz a influência do que a equipe
+compartilha, mas não elimina diferenças de acerto do carro, pneus, condições de
+pista e seleção das voltas.
 
 ### Por que não há GMM
 
@@ -3452,12 +3454,12 @@ número de processos.
 
   A recuperação é a feature de maior peso em seis pares, e a frenagem em quatro.
 - **Pares prioritários** (A − B, com IC de 95%):
-  - **NOR − PIA:** NOR recupera 0,14 s antes (−0,21 a −0,09 s), em 75% dos
-    registros, e freia 0,16 s a menos nas curvas lentas (−0,25 a −0,09 s).
-  - **RUS − ANT:** RUS recupera 0,17 s antes (−0,28 a −0,12 s), em 77% dos
-    registros, e freia 0,09 s por mais tempo (0,01 a 0,15 s).
+  - **NOR − PIA:** a recuperação de NOR é 0,14 s mais curta (−0,21 a −0,09 s),
+    em 75% dos registros, e freia 0,16 s a menos nas curvas lentas (−0,25 a −0,09 s).
+  - **RUS − ANT:** a recuperação de RUS é 0,17 s mais curta (−0,28 a −0,12 s),
+    em 77% dos registros, e freia 0,09 s por mais tempo (0,01 a 0,15 s).
   - **HAM − LEC:** HAM freia 0,25 s por mais tempo na baixa (0,04 a 0,33 s) e
-    recupera mais rápido nas curvas médias. É o par prioritário menos
+    tem recuperação mais curta nas curvas médias. É o par prioritário menos
     distinguível.
 - **Dependência da categoria (F):**
   - **F1:** 7 de 33 testes com p nominal abaixo de 0,05 (5 de frenagem, 2 de
@@ -3465,9 +3467,11 @@ número de processos.
     na média-baixa e −0,05 s na média. A recuperação é estável na maioria dos
     pares (NOR − PIA: −0,11, −0,15 e −0,16 s).
   - **F2:** em 25 de 33 casos, o AUC numa categoria muda no máximo 0,03 quando
-    ela sai do treino (mediana da queda de −0,002). A assinatura de cada piloto
-    se transfere entre tipos de curva. A exceção relevante é HAM–LEC (queda de
-    0,07 na baixa e 0,06 na média).
+    ela sai do treino (mediana da queda de −0,002), e em 21 desses 25 o AUC sem a
+    categoria segue acima do acaso. Isso sugere que parte das características que
+    distinguem os companheiros se generaliza entre velocidades, sem provar
+    equivalência. A exceção relevante é HAM–LEC (queda de 0,07 na baixa e 0,06
+    na média).
 - **Freio × alívio:** os companheiros quase sempre fazem a mesma escolha. Há 12
   registros com diferença de pelo menos 50 pontos, quase todos em curvas médias e
   média-altas. Exemplo: na T9/T10 da Austrália, NOR freia em 1 de 7 passagens, e
