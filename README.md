@@ -177,6 +177,7 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   └── features/                   # reservado para etapas futuras
 ├── logs/                           # criado automaticamente, ignorado pelo Git
 ├── notebooks/
+│   ├── full_pipeline_walkthrough.ipynb  # pipeline inteira passo a passo, com glossário
 │   ├── step_5_3a_corner_complexes.ipynb  # comparação entre circuitos
 │   ├── step_5_3a_generalization_austin_suzuka.ipynb  # generalização e mapas
 │   ├── step_5_3b_complex_regions.ipynb  # passagens e janelas por volta
@@ -3596,6 +3597,41 @@ Validação, sem gravar em `data/` além da própria 7B:
 - Em ALB–SAI, a transferência para a média-baixa depende de 7 registros de
   média-alta no treino: sem eles, o AUC cairia de 0,67 para 0,51.
 - Os resultados valem para a classificação de 2026, com 17 circuitos.
+
+## Notebook didático: a pipeline completa, passo a passo
+
+O [notebook da pipeline completa](notebooks/full_pipeline_walkthrough.ipynb) executa
+todas as etapas, da preparação das voltas de classificação até a 7B, para explicar o
+processo. Diferentemente dos notebooks de validação, ele roda a pipeline de verdade,
+mas numa **cópia temporária de `data/raw`**, criada na pasta temporária do sistema e
+removida no fim. Assim, `data/raw` e `data/processed` do projeto não mudam.
+
+- **Cada seção:** explica a etapa, chama a função do pacote (a mesma das CLIs),
+  mostra um dicionário das colunas criadas com valores de exemplo, lista as
+  validações e traz uma figura com legenda.
+- **Exemplos:** NOR e PIA na Austrália (volta 25, a mais rápida de cada um no Q3) e
+  o complexo T3–T4; a 7A e a 7B usam a temporada inteira.
+- **7A e 7B por dentro:** os passos são refeitos em memória com as funções do pacote
+  (velocidade representativa, k de 2 a 5, referência sem o par, bootstrap de rounds,
+  padronização e regressão logística, validação por round, ROC e limiares,
+  permutação em blocos, Holm, C a G) e conferidos contra os produtos gravados.
+- **Glossário:** termos de domínio, de estatística e de aprendizado de máquina.
+- **Não executado:** a coleta, que exige credenciais F1 TV e rede.
+
+Executado em 2026-11-16 em 10,3 minutos (66 células de código e 28 figuras):
+
+- os 301 arquivos de dados gerados na cópia (Parquets e o modelo da 7A) são idênticos
+  byte a byte aos do projeto; os recibos têm o mesmo `output_sha256` e só diferem na
+  data de geração e nos hashes que dependem dela;
+- todas as conferências do notebook passaram, inclusive IC, AUC, coeficientes, p95,
+  p-valor, Holm, correlação entre metades e sorteios da G;
+- raw e processed do projeto ficaram inalterados (hash e data de modificação);
+- Ruff aprovado.
+
+A 5.1 e a 5.4 terminam com exceção em Madri (14) e Kuala Lumpur (16), que não têm
+marcadores; a 5.4 procura a auditoria por volta da 5.3A, que não existe sem
+circuito (`KeyError`). O notebook registra a falha e segue, como a CLI. É o mesmo
+estado do projeto, que também não tem saída da 5.4 nesses rounds.
 
 ## Uso por Python
 

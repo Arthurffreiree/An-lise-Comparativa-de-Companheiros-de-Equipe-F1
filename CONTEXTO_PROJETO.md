@@ -1,12 +1,57 @@
 # Contexto e histórico resumido — F1 Analysis
 
-Última atualização: 2026-11-13.
+Última atualização: 2026-11-16.
 
 Este arquivo conserva o contexto de trabalho do TCC para retomadas em outra
 conversa. É um resumo de decisões e resultados, não uma transcrição integral
 do chat. O [README](README.md) documenta o uso; o código define o comportamento
 implementado. Confirme o estado dos arquivos antes de tratar números históricos
 como resultados atuais.
+
+## Notebook didático da pipeline completa (2026-11-16)
+
+**Pedido do usuário:** um notebook separado que execute toda a pipeline, passo a passo,
+explicando as variáveis criadas, as validações e todos os termos, especialmente de
+estatística e ML, com visualizações e legendas. Isso atualiza, para este notebook, a
+convenção de notebooks independentes da execução do pipeline. Nenhum código do pacote
+mudou.
+
+- **Arquivo:** `notebooks/full_pipeline_walkthrough.ipynb` (144 células, 66 de código,
+  28 figuras), gerado por um script no scratchpad e executado.
+- **Como roda:**
+  - copia `data/raw` para `<TEMP>/f1_analysis_pipeline_walkthrough`;
+  - chama as funções do pacote com `Settings` apontando para a cópia, da preparação
+    das voltas até a 7B;
+  - compara cada produto com o do projeto;
+  - apaga a cópia no fim.
+  - A coleta não é executada (credenciais e rede).
+- **Conteúdo por etapa:** explicação, execução, dicionário de colunas com exemplo,
+  validações e figura com legenda. Os exemplos usam NOR e PIA na Austrália (volta 25
+  do Q3, complexo T3–T4). A 7A e a 7B são refeitas em memória com as funções do
+  pacote e conferidas contra os produtos: referência sem o par, bootstrap, validação
+  por round, ROC e limiares (tabela de 0,3 a 0,7), permutação em blocos, Holm, C a G.
+  Termina com glossário e limitações.
+
+Verificado nesta execução (2026-11-16, 10,3 minutos, sem erros):
+- os 301 arquivos de dados da cópia (Parquets e o modelo joblib da 7A) são idênticos
+  byte a byte aos do projeto;
+- os 158 recibos têm o mesmo `output_sha256`; diferem só em `generated_at` e nos
+  hashes de recibos e fingerprints que dependem dele, além de mensagens de erro com o
+  caminho da cópia nos rounds 14 e 16;
+- todas as conferências do notebook deram `True`;
+- raw e processed do projeto ficaram inalterados (hash e mtime), e a cópia foi
+  removida;
+- não há caminhos pessoais nas saídas;
+- Ruff aprovado.
+
+**Comportamento observado, sem correção (não pedida):** em Madri (14) e Kuala Lumpur
+(16), a 5.1 termina com `FileNotFoundError` (circuito ausente) e a 5.4 com
+`KeyError(('NOR', 3))`, porque procura a auditoria por volta da 5.3A, inexistente sem
+circuito. A CLI registra e segue; o projeto também não tem saída da 5.4 nesses rounds,
+e a Etapa 6 grava produto vazio `partial`. Tornar a 5.4 tolerante a esse caso fica
+como pendência possível.
+
+README atualizado (árvore e seção própria). Ainda sem commit.
 
 ## Etapa 7B — comparação entre companheiros de equipe, concluída (2026-11-13)
 
@@ -1649,6 +1694,10 @@ existentes não foram alterados.
     pior caso, com erros opostos entre companheiros, nenhuma diferença se
     sustentaria. Os quatro pares mais distinguíveis ficam acima do acaso em todos
     os sorteios.
+23. Em 2026-11-16, a pedido do usuário, foi criado um notebook didático que executa
+    toda a pipeline numa cópia temporária do raw, com explicações, dicionários de
+    variáveis, validações, 28 figuras com legenda e glossário. A execução reproduziu
+    byte a byte todos os arquivos de dados do projeto, sem alterá-lo.
 
 ## Estado implementado
 
