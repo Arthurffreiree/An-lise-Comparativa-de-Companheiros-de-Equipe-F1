@@ -1,12 +1,310 @@
 # Contexto e histórico resumido — F1 Analysis
 
-Última atualização: 2026-11-13.
+Última atualização: 2026-11-28.
 
 Este arquivo conserva o contexto de trabalho do TCC para retomadas em outra
 conversa. É um resumo de decisões e resultados, não uma transcrição integral
 do chat. O [README](README.md) documenta o uso; o código define o comportamento
 implementado. Confirme o estado dos arquivos antes de tratar números históricos
 como resultados atuais.
+
+## Ambiente exato registrado (2026-11-28)
+
+**Pedido do usuário:** registrar as versões exatas das dependências, para sustentar
+na Metodologia do artigo que a pipeline se reproduz com os mesmos dados, código,
+versões e parâmetros. Antes, o `pyproject.toml` só tinha faixas e não havia lock.
+
+**Persistido:** `requirements-lock.txt` na raiz.
+- 72 pacotes com `==`, gerados com `pip freeze --exclude-editable` no `.venv` do
+  projeto.
+- Cabeçalho com a codificação UTF-8, a data e o ambiente: CPython 3.12.10 (64 bits),
+  Windows 11, pip 25.0.1.
+- Inclui os extras `dev`, `notebooks` e `ml`, e não inclui o próprio `f1-analysis`.
+- A última instalação no `.venv` foi em 2026-11-13 (scikit-learn 1.9.1), pela data dos
+  `dist-info`. Portanto o lock é o ambiente da reprodução byte a byte de 2026-11-16.
+- Há dois pacotes remanescentes da antiga suíte de testes (`iniconfig` e `pluggy`,
+  sem o pytest). Ficaram no lock porque fazem parte do ambiente real.
+
+README: a seção Instalação tem o parágrafo "Ambiente exato", com o comando de
+recriação, e a árvore ganhou o arquivo.
+
+**Conferido fora do projeto, sem gravar nada:**
+- num venv novo no scratchpad, `pip install -r requirements-lock.txt` levou 127 s;
+- o pacote foi instalado a partir de uma cópia de `src/` e `pyproject.toml`, para não
+  criar artefatos de build no repositório;
+- `pip check` não acusou conflitos;
+- o `pip freeze` do venv novo é igual ao lock nos 72 pacotes;
+- as versões satisfazem todas as faixas do `pyproject.toml`, inclusive as dos extras.
+
+**Não verificado:**
+- a pipeline não foi reexecutada nesse venv novo;
+- a instalação não foi testada em Linux nem em macOS.
+
+Versionado no commit `Reproducibility: dependency lock and summary walkthrough notebook`.
+
+## Redação do artigo do TCC (2026-11-24)
+
+**Formato:** artigo científico no template da CESAR School (ABNT NBR 6022 e 6023),
+escolhido pelo usuário. O arquivo fica fora do repositório, na pasta `G:\TCC\Artigo\`
+(o `.docx` cujo nome termina em `- ARTIGO.docx`). O usuário pode editá-lo
+diretamente; capítulos novos devem ser acrescentados ao arquivo existente, sem
+regenerá-lo do zero.
+
+**Feito:** capa (título, título em inglês, autor e orientador com notas de rodapé),
+palavras-chave e Introdução completa (contexto, 1.1 Justificativa, 1.2 Problema,
+1.3 Objetivos, 1.4 Estrutura). Resumo e Abstract ficam para o final. As seções 2 a 5
+são só títulos com pendências destacadas em amarelo. O documento foi conferido no
+Word renderizado em PDF: 6 páginas e 2 notas de rodapé.
+
+**Decisões de redação:**
+- **Título:** "Análise de padrões de pilotagem na Fórmula 1 por meio de telemetria e
+  aprendizado de máquina", com o subtítulo "comparação entre companheiros de equipe
+  na temporada de 2026".
+- **Foco:** padrões de pilotagem, e não desempenho. O texto não afirma qual padrão
+  produz voltas mais rápidas.
+- **Objetivos específicos:** quatro, um para cada bloco implementado: pipeline até as
+  Etapas 4.1 e 4.2; 5.1 a 6; 7A; 7B, incluindo as análises F e G.
+- **Citações:** só as referências do projeto de pesquisa (AV2), usadas para as mesmas
+  afirmações que o projeto fazia. Não se inventam fontes; quando faltar uma, a
+  lacuna fica marcada para o usuário.
+
+**Divergência em relação ao projeto AV2:** o projeto previa XGBoost, Bi-LSTM,
+K-Means para perfis de piloto e comparação de modelos (OE2 a OE5). O trabalho
+implementado usa K-Means para categorizar curvas e diferenças pareadas com regressão
+logística. A introdução descreve o que foi feito; o usuário deve alinhar a mudança
+com o orientador.
+
+**Revisão 1 (2026-11-28),** aplicada no próprio .docx com o Word, depois que o usuário
+revisou e fechou o arquivo. O usuário não tinha salvo edições; há um backup só no
+scratchpad, que é temporário. Mudanças:
+- **Citações:** padrão NBR 10520:2023, o mesmo do template, com maiúsculas e minúsculas
+  dentro dos parênteses, como (Wang; Xi, 2016); siglas continuam em caixa alta, como
+  (AWS, 2025). Nas referências, os sobrenomes seguem em caixa alta (NBR 6023).
+- **Dados:** "acesso aberto" virou "ferramentas de código aberto e os dados que a
+  categoria disponibiliza ao público". A coleta de 2026 exige F1 TV Access desde o
+  FastF1 3.9.0, e isso deve entrar na Metodologia.
+- **Literatura:** "a telemetria pública aparece principalmente em estratégia" virou "o
+  único trabalho levantado que usa a telemetria pública trata de estratégia", porque
+  só Sasikumar, Leema e Balakrishnan (2025) a usam. Se a busca bibliográfica
+  encontrar outros trabalhos, essa frase e a da Justificativa precisam mudar.
+- **Código:** o usuário vai tornar público o repositório GitHub (remote `origin`). A
+  Justificativa diz "com o código-fonte publicado", e o link entra na Metodologia.
+- **Forma:** o último parágrafo da introdução foi dividido em recorte/foco e método;
+  *pipeline*, *ranking* e *push laps* ficaram em itálico; "K-Means" ganhou hífen
+  inseparável.
+- **Título:** mantido; a versão curta sugerida não foi adotada.
+- **Conferência:** cada substituição foi contada (todas com o número esperado), e o PDF
+  renderizado foi lido: 6 páginas e 2 notas.
+
+**Revisão 2 (2026-11-28),** feita a partir de uma revisão externa colada pelo usuário.
+Cada fonte foi conferida antes de entrar no texto:
+- **Trabalhos relacionados:** um parágrafo novo na introdução, e a Justificativa foi
+  reescrita.
+  - Taylor e Secco (2026): o registro HIRA confirma FastF1, temporada de 2023, 3 a 5
+    grupos de pilotos, métricas relativas ao companheiro para atenuar o carro e o
+    limite do predomínio do carro. O artigo está aceito no International Journal of
+    Modelling and Optimization, ainda sem volume nem DOI ("No prelo").
+  - Ceola (2025): tese de laurea magistrale em Scienze Statistiche, Pádua. Autor e
+    título vêm da listagem do repositório. O registro deu 403, e o ano diverge entre
+    2024 e 2025, por isso está destacado em amarelo para o usuário confirmar. O texto
+    não afirma que Ceola usou telemetria pública.
+  - Como Taylor e Secco já usam métricas intrapar, o texto não diz que comparar
+    companheiros é inédito. A diferença declarada é a comparação direta nos mesmos
+    complexos, com intervenção nos pedais, validação supervisionada e incerteza
+    temporal.
+- **Números da literatura, conferidos nas fontes:**
+  - 88% (Van Kesteren e Bergkamp): é a "variance in race results … explained by the
+    constructor", no resumo publicado, com posições de chegada de 160 corridas entre
+    2014 e 2021.
+  - 15%, 20% e 30–40% (Rockerbie e Easton): estão na conclusão do working paper MPRA,
+    p. 26, como "race outcomes (rank finishes)", temporadas de 2012 a 2019. O resumo
+    não traz os números, e a versão publicada não foi lida.
+- **Classificação:** a frase "sem a gestão de pneus" foi trocada por "reduz a influência
+  de fatores estratégicos…, embora persistam diferenças de pneus e de condições de
+  pista".
+- **Código:** a Justificativa diz que o código "será disponibilizado em repositório
+  público" e só deve passar para o presente, com link, quando o repositório estiver
+  público.
+- **Estrutura:** a Estrutura do Artigo e o esqueleto da Seção 2 incluem os estudos sobre
+  estilos de pilotagem (2.3).
+- **Conferência:** contagens por substituição e PDF renderizado lido; 7 páginas.
+
+**Revisão 3 (2026-11-28),** a partir de outra revisão externa colada pelo usuário. O
+usuário informou um **limite de 30 páginas** para o artigo; a meta é manter a introdução
+em cerca de 4 páginas.
+- **Taylor e Secco:** já publicado, conferido em ijmo.org. A referência agora é v. 16,
+  n. 2, p. 34-45, 2026, DOI 10.7763/IJMO.2026.V16.881, com o nome da revista com
+  "Modeling". O "No prelo" da revisão 2 vinha do registro HIRA, que estava
+  desatualizado.
+- **88%:** o texto usa agora a definição da seção 4.4 do artigo: os efeitos do
+  construtor respondem por cerca de 88% da variância modelada dos resultados de
+  corrida, com intervalo de credibilidade de 89% de 77,5% a 94,5%.
+- **Complexos:** passaram a ser descritos como unidade operacional, isto é, uma curva
+  isolada ou uma sequência sem acelerador pleno sustentado entre as curvas, delimitada
+  por consenso entre os pilotos. A explicação detalhada fica para o Desenvolvimento.
+- **Espaço:** a descrição do pipeline e a Estrutura do Artigo foram encurtadas. A
+  introdução passou de 4,48 para 4,25 páginas, medidas com o Word do título
+  "1 Introdução" ao fim da 1.4; o documento tem 7 páginas.
+- **Conferência:** contagens por substituição e PDF lido.
+
+**Metodologia (seção 3), redigida em 2026-11-28.** A parte 1 (capa e introdução) foi
+dada como encerrada pelo usuário. A seção tem 2,32 páginas, medidas com o Word, e o
+documento passou para 9 páginas.
+- **3.1 Classificação:**
+  - aplicada e quantitativa, segundo Prodanov e Freitas (2013);
+  - descritiva e exploratória, segundo Gil (2017). É declarada não explicativa,
+    porque os resultados são associativos;
+  - nos procedimentos, bibliográfica e *ex post facto*, segundo Gil (2017).
+  - O AV2 dizia "experimental"; isso mudou porque nenhuma variável é manipulada.
+  - As duas referências vêm da lista do AV2 e são citadas sem citação direta, ou
+    seja, sem número de página.
+- **3.2 Dados e recorte:**
+  - FastF1 3.9.2, com assinatura F1 TV Access;
+  - 20 etapas até novembro de 2026, das quais três ficaram fora (Madri e Kuala Lumpur
+    sem marcadores; São Paulo molhada), restando 17 circuitos;
+  - voltas lançadas pelo critério de 102% do melhor tempo do piloto no segmento,
+    declarado como "adotado, sem otimização". Não há teste de sensibilidade desse
+    limiar, o que é candidato a limitação na Conclusão;
+  - 1.567 voltas, 17.054 passagens, 189 complexos e 11 pares (com pelo menos 20
+    complexos e 5 etapas em comum).
+- **3.3 Procedimentos:**
+  - quatro fases (alíneas a–d), uma por objetivo específico;
+  - observação = mediana de pelo menos 2 passagens, relativa à mediana de pelo menos
+    5 outros pilotos, sem o par;
+  - a etapa é a unidade de reamostragem: bootstrap de 2.000 por etapa, validação
+    deixando uma etapa de fora, AUC contra 1.000 permutações em blocos por etapa e
+    Holm a 5%;
+  - os resultados são interpretados como associações;
+  - reprodutibilidade: os 301 arquivos de dados idênticos byte a byte com os mesmos
+    dados, código, parâmetros e versões (`requirements-lock.txt`), sem a coleta;
+  - link do repositório em amarelo.
+- **Vocabulário:** no artigo, "etapa" designa a etapa do campeonato (round) e "fase"
+  designa as fases da pipeline.
+- **Conferência:** contagens por substituição, itálicos conferidos por busca e PDF
+  renderizado lido. Backup anterior só no scratchpad.
+
+Pendências (não são ordens):
+- confirmar o título e os objetivos com o orientador;
+- confirmar a titulação do orientador na nota 2;
+- confirmar o ano da tese de Ceola no registro de Pádua e remover o destaque;
+- inserir o link do repositório público na 3.3 e passar para o presente a frase da
+  Justificativa;
+- **resolvido em 2026-11-28 (revisão 4):** Rockerbie e Easton agora cita o working
+  paper que foi lido.
+  - O PDF enviado pelo usuário era a versão MPRA, não a da Applied Economics.
+  - Por decisão do usuário, o artigo cita essa versão: "Rockerbie e Easton (2021)", com
+    a referência "Munich: MPRA, 2021. (MPRA Paper, n. 109053)".
+  - Os números conferem com a p. 24 (cerca de 15% e 20%; 30% a 40%), a p. 17 e a
+    Tabela 6 (médias de 13,73%, 20,66% e 33,75%).
+  - A versão publicada (2022, com FGLS) não foi lida;
+- quando o repositório for público, trocar "será disponibilizado" pelo presente e pôr o
+  link na Metodologia;
+- **Metodologia: condições da reprodutibilidade.** Atendido na 3.3 em 2026-11-28; o
+  registro fica como referência. Pedido do usuário em 2026-11-28; a introdução fica
+  como está. A frase "reexecutado a partir dos dados brutos com
+  resultados idênticos" precisa da ressalva de que isso vale com os mesmos dados,
+  código, versões de dependências e parâmetros. O que foi verificado (notebook
+  didático, 2026-11-16):
+  - os 301 arquivos de dados (Parquets e o modelo joblib da 7A) ficaram idênticos byte
+    a byte;
+  - os 158 recibos têm o mesmo `output_sha256` e diferem só em `generated_at` e nos
+    hashes que dependem dele;
+  - a 7B dá os mesmos resultados com 1 e com 16 processos, com sementes fixas por
+    análise;
+  - a coleta não foi reexecutada (exige credenciais F1 TV e rede); a reprodução parte
+    dos dados brutos salvos;
+  - as versões exatas estão em `requirements-lock.txt` (seção "Ambiente exato
+    registrado"), e a Metodologia pode citá-lo;
+- discutir na Fundamentação as diferenças metodológicas em relação a Ceola e a Taylor
+  e Secco. Os trabalhos relacionados (5, com o status de conferência de cada um)
+  estão em `G:\TCC\Artigo\trabalhos_relacionados.md`. Pisa (2025?) e Silva (2023)
+  ainda não foram conferidos e não estão no artigo;
+- redigir a Fundamentação Teórica (subseções sugeridas no documento);
+- avaliar se o artigo precisa da declaração de uso de IA, como a do projeto AV2.
+
+## Notebook didático da pipeline completa (2026-11-16)
+
+**Pedido do usuário:** um notebook separado que execute toda a pipeline, passo a passo,
+explicando as variáveis criadas, as validações e todos os termos, especialmente de
+estatística e ML, com visualizações e legendas. Isso atualiza, para este notebook, a
+convenção de notebooks independentes da execução do pipeline. Nenhum código do pacote
+mudou.
+
+- **Arquivo:** `notebooks/full_pipeline_walkthrough.ipynb` (144 células, 66 de código,
+  28 figuras), gerado por um script no scratchpad e executado.
+- **Como roda:**
+  - copia `data/raw` para `<TEMP>/f1_analysis_pipeline_walkthrough`;
+  - chama as funções do pacote com `Settings` apontando para a cópia, da preparação
+    das voltas até a 7B;
+  - compara cada produto com o do projeto;
+  - apaga a cópia no fim.
+  - A coleta não é executada (credenciais e rede).
+- **Conteúdo por etapa:** explicação, execução, dicionário de colunas com exemplo,
+  validações e figura com legenda. Os exemplos usam NOR e PIA na Austrália (volta 25
+  do Q3, complexo T3–T4). A 7A e a 7B são refeitas em memória com as funções do
+  pacote e conferidas contra os produtos: referência sem o par, bootstrap, validação
+  por round, ROC e limiares (tabela de 0,3 a 0,7), permutação em blocos, Holm, C a G.
+  Termina com glossário e limitações.
+
+Verificado nesta execução (2026-11-16, 10,3 minutos, sem erros):
+- os 301 arquivos de dados da cópia (Parquets e o modelo joblib da 7A) são idênticos
+  byte a byte aos do projeto;
+- os 158 recibos têm o mesmo `output_sha256`; diferem só em `generated_at` e nos
+  hashes de recibos e fingerprints que dependem dele, além de mensagens de erro com o
+  caminho da cópia nos rounds 14 e 16;
+- todas as conferências do notebook deram `True`;
+- raw e processed do projeto ficaram inalterados (hash e mtime), e a cópia foi
+  removida;
+- não há caminhos pessoais nas saídas;
+- Ruff aprovado.
+
+**Comportamento observado, sem correção (não pedida):** em Madri (14) e Kuala Lumpur
+(16), a 5.1 termina com `FileNotFoundError` (circuito ausente) e a 5.4 com
+`KeyError(('NOR', 3))`, porque procura a auditoria por volta da 5.3A, inexistente sem
+circuito. A CLI registra e segue; o projeto também não tem saída da 5.4 nesses rounds,
+e a Etapa 6 grava produto vazio `partial`. Tornar a 5.4 tolerante a esse caso fica
+como pendência possível.
+
+README atualizado (árvore e seção própria). Versionado pelo usuário no commit
+`full pipeline notebook`.
+
+**Versão resumida (2026-11-17),** a pedido do usuário: um notebook mais curto, sem
+glossário, com:
+- a visualização do consenso das fronteiras da Austrália refeita (marcadores agrupados,
+  mais votos unir/separar/abstenção por fronteira e indicação de fronteira usada);
+- exemplos concretos de dados inválidos ou limitados;
+- as famílias de status da disponibilidade das features explicadas;
+- a definição do início da intervenção detalhada.
+
+- **Arquivo:** `notebooks/pipeline_walkthrough_summary.ipynb` (63 células, 27 de
+  código, 13 figuras). Roda a mesma pipeline na cópia temporária
+  `<TEMP>/f1_analysis_pipeline_summary`.
+- **Exemplos de dados verificados:**
+  - **volta anulada:** NOR, Monza, volta 2 (limite de pista na curva 1);
+  - **bandeira amarela:** NOR, Hungria, volta 6;
+  - **pista molhada:** São Paulo;
+  - **canais congelados:** RUS, Austrália, volta 13. A 322–325 km/h, o RPM fica parado
+    em 11.033 e depois em 11.182, o freio aparece ligado com acelerador a 100% e uma
+    amostra marca 104%. Os eventos de freio 4 e 5 recebem `frozen_car_channels` e
+    ficam `unassigned` (`excluded_event`) na 5.4;
+  - **gap:** NOR, Spa, volta 5. A última amostra com freio é em 5,358 s e a seguinte
+    em 6,477 s; o episódio fica `incomplete` (`off:data_gap`);
+  - **âncora distante:** COL, Hungria, volta 2, T5, a 932 m (`ambiguous`);
+  - **passagem insuficiente:** NOR, Austrália, volta 25, P 8 (`car_data_gap`).
+- **Início da intervenção:** `InterventionStartOffsetSeconds` é a primeira amostra com
+  freio ou acelerador abaixo de 95% menos o instante da primeira âncora do registro;
+  não é relativo ao tempo de volta.
+  - NOR na T3: começou entre 12,673 e 12,953 s da volta, pelo acelerador; o freio
+    entrou entre 13,153 e 13,393 s; a âncora é 15,932 s. Resultado: −3,259 a −2,979 s,
+    ponto médio −3,119 s.
+  - PIA: −3,520 s.
+- **Famílias de status das features (classificação feita no notebook):**
+  - `no_assigned_minimum` conta como "não se aplica" só em passagens sem intervenção
+    ou cedidas ao vizinho (4.562); nas demais, como indisponível (1.034);
+  - `shared_with_neighbor` conta como "não se aplica".
+- **Execução:** sem erros, todos os arquivos de dados idênticos ao projeto, projeto
+  inalterado e cópia removida; Ruff aprovado. Versionado no commit
+  `Reproducibility: dependency lock and summary walkthrough notebook`.
 
 ## Etapa 7B — comparação entre companheiros de equipe, concluída (2026-11-13)
 
@@ -1649,6 +1947,20 @@ existentes não foram alterados.
     pior caso, com erros opostos entre companheiros, nenhuma diferença se
     sustentaria. Os quatro pares mais distinguíveis ficam acima do acaso em todos
     os sorteios.
+23. Em 2026-11-16, a pedido do usuário, foi criado um notebook didático que executa
+    toda a pipeline numa cópia temporária do raw, com explicações, dicionários de
+    variáveis, validações, 28 figuras com legenda e glossário. A execução reproduziu
+    byte a byte todos os arquivos de dados do projeto, sem alterá-lo.
+24. Em 2026-11-17, foi criada uma versão resumida desse notebook, sem glossário, com
+    exemplos concretos de dados inválidos ou limitados, a figura de consenso refeita,
+    as famílias de status das features e a definição detalhada do início da
+    intervenção.
+25. Entre 2026-11-24 e 2026-11-28, começou a redação do artigo do TCC (capa e
+    introdução, com quatro revisões), fora do repositório. Ver a seção "Redação do
+    artigo do TCC".
+26. Em 2026-11-28, a pedido do usuário, foi criado o `requirements-lock.txt` com as
+    versões exatas do ambiente das execuções verificadas. Ver a seção "Ambiente exato
+    registrado".
 
 ## Estado implementado
 
@@ -2713,8 +3025,8 @@ da proposta atual. A lista não autoriza iniciar novas etapas sem solicitação.
 
 ## Histórico da aplicação
 
-Neste computador foram encontrados arquivos de sessão JSONL em
-`C:\Users\Arthu\.codex\sessions`. Eles são registros locais da aplicação;
+Neste computador foram encontrados arquivos de sessão JSONL na pasta de sessões
+do Codex, no perfil do usuário. Eles são registros locais da aplicação;
 este documento conserva um resumo portátil do projeto. Não foi feita uma
 exportação integral da conversa ou um backup externo nesta tarefa.
 

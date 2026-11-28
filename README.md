@@ -78,8 +78,36 @@ Dependências diretas:
 | Matplotlib e ipykernel, extra `notebooks` | Gráficos e execução dos notebooks de inspeção |
 | scikit-learn `>=1.5,<2`, extra `ml` | K-Means da Etapa 7A e classificador da 7B; traz o joblib (modelo da 7A e permutações paralelas da 7B) |
 
-As faixas estão no `pyproject.toml`; não há arquivo de lock de dependências
-transitivas. Os metadados de cada sessão registram a versão do FastF1 usada na coleta.
+As faixas aceitas estão no `pyproject.toml`. Os metadados de cada sessão registram a
+versão do FastF1 usada na coleta.
+
+**Ambiente exato.** `requirements-lock.txt` registra as versões exatas dos 72 pacotes
+do ambiente em que a pipeline foi reproduzida byte a byte (2026-11-16):
+- CPython 3.12.10 (64 bits), Windows 11, pip 25.0.1;
+- inclui os extras `dev`, `notebooks` e `ml`, mas não o próprio `f1-analysis`;
+- é a saída de `pip freeze --exclude-editable`, gerada em 2026-11-28;
+- a última instalação nesse ambiente foi em 2026-11-13.
+
+Para recriar o ambiente:
+
+```powershell
+py -3.12 -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements-lock.txt
+.venv\Scripts\python.exe -m pip install -e . --no-deps
+```
+
+Conferência feita em 2026-11-28, num ambiente novo fora do projeto:
+- a instalação pelo lock levou cerca de 2 minutos;
+- o `pip freeze` do ambiente novo bateu com o arquivo nos 72 pacotes, sem diferenças;
+- `pip check` não acusou conflitos;
+- as versões satisfazem as faixas do `pyproject.toml`, inclusive as dos extras.
+
+A pipeline não foi reexecutada nesse ambiente novo. A reprodução byte a byte foi feita
+no `.venv` do projeto, que tem essas mesmas versões.
+
+Se o ambiente mudar, regenere o arquivo com `pip freeze --exclude-editable` e atualize o
+cabeçalho. Foi gerado no Windows; em outro sistema, as versões fixadas podem não ter
+pacote compilado disponível.
 
 ## Autenticação F1 TV
 
@@ -177,6 +205,8 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 │   └── features/                   # reservado para etapas futuras
 ├── logs/                           # criado automaticamente, ignorado pelo Git
 ├── notebooks/
+│   ├── full_pipeline_walkthrough.ipynb  # pipeline inteira passo a passo, com glossário
+│   ├── pipeline_walkthrough_summary.ipynb  # versão resumida, com exemplos de dados
 │   ├── step_5_3a_corner_complexes.ipynb  # comparação entre circuitos
 │   ├── step_5_3a_generalization_austin_suzuka.ipynb  # generalização e mapas
 │   ├── step_5_3b_complex_regions.ipynb  # passagens e janelas por volta
@@ -256,7 +286,8 @@ Código de saída: `0` para sucesso/skip, `1` para falhas de coleta/infraestrutu
 ├── .gitignore
 ├── .python-version
 ├── README.md
-└── pyproject.toml
+├── pyproject.toml
+└── requirements-lock.txt     # versões exatas do ambiente das execuções verificadas
 ```
 
 As pastas de dados são materializadas na primeira coleta. O processamento grava
@@ -3596,6 +3627,58 @@ Validação, sem gravar em `data/` além da própria 7B:
 - Em ALB–SAI, a transferência para a média-baixa depende de 7 registros de
   média-alta no treino: sem eles, o AUC cairia de 0,67 para 0,51.
 - Os resultados valem para a classificação de 2026, com 17 circuitos.
+
+## Notebook didático: a pipeline completa, passo a passo
+
+O [notebook da pipeline completa](notebooks/full_pipeline_walkthrough.ipynb) executa
+todas as etapas, da preparação das voltas de classificação até a 7B, para explicar o
+processo. Diferentemente dos notebooks de validação, ele roda a pipeline de verdade,
+mas numa **cópia temporária de `data/raw`**, criada na pasta temporária do sistema e
+removida no fim. Assim, `data/raw` e `data/processed` do projeto não mudam.
+
+- **Cada seção:** explica a etapa, chama a função do pacote (a mesma das CLIs),
+  mostra um dicionário das colunas criadas com valores de exemplo, lista as
+  validações e traz uma figura com legenda.
+- **Exemplos:** NOR e PIA na Austrália (volta 25, a mais rápida de cada um no Q3) e
+  o complexo T3–T4; a 7A e a 7B usam a temporada inteira.
+- **7A e 7B por dentro:** os passos são refeitos em memória com as funções do pacote
+  (velocidade representativa, k de 2 a 5, referência sem o par, bootstrap de rounds,
+  padronização e regressão logística, validação por round, ROC e limiares,
+  permutação em blocos, Holm, C a G) e conferidos contra os produtos gravados.
+- **Glossário:** termos de domínio, de estatística e de aprendizado de máquina.
+- **Não executado:** a coleta, que exige credenciais F1 TV e rede.
+
+Executado em 2026-11-16 em 10,3 minutos (66 células de código e 28 figuras):
+
+- os 301 arquivos de dados gerados na cópia (Parquets e o modelo da 7A) são idênticos
+  byte a byte aos do projeto; os recibos têm o mesmo `output_sha256` e só diferem na
+  data de geração e nos hashes que dependem dela;
+- todas as conferências do notebook passaram, inclusive IC, AUC, coeficientes, p95,
+  p-valor, Holm, correlação entre metades e sorteios da G;
+- raw e processed do projeto ficaram inalterados (hash e data de modificação);
+- Ruff aprovado.
+
+A 5.1 e a 5.4 terminam com exceção em Madri (14) e Kuala Lumpur (16), que não têm
+marcadores; a 5.4 procura a auditoria por volta da 5.3A, que não existe sem
+circuito (`KeyError`). O notebook registra a falha e segue, como a CLI. É o mesmo
+estado do projeto, que também não tem saída da 5.4 nesses rounds.
+
+A [versão resumida](notebooks/pipeline_walkthrough_summary.ipynb) roda a mesma pipeline
+da mesma forma, com menos texto e 13 figuras, sem glossário. Ela acrescenta:
+
+- **exemplos concretos de dados** em cada etapa, inclusive inválidos ou limitados, e
+  como cada etapa os trata. Exemplos: uma volta anulada por limite de pista, canais
+  congelados de RUS na Austrália, um gap de mais de 1 s numa frenagem de NOR em Spa,
+  a âncora mais distante da temporada e uma passagem com dados insuficientes;
+- **uma figura de consenso** que mostra os votos dos pilotos em cada fronteira da
+  Austrália e o agrupamento resultante dos marcadores;
+- **a definição precisa do início da intervenção**, com o cálculo para NOR e PIA na
+  T3;
+- **as famílias de status das features** (disponível, não se aplica, indisponível e
+  comprometida), com o significado e um exemplo de cada.
+
+Executada em 2026-11-17 em cerca de 10 minutos, com os mesmos resultados de reprodução
+e preservação.
 
 ## Uso por Python
 
