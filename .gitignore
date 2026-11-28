@@ -13,3 +13,7 @@ logs/
 .env
 .env.*
 !.env.example
+
+# Documentação local de desenvolvimento (fora do repositório público)
+CONTEXTO_PROJETO.md
+README_DETALHADO.md
