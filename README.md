@@ -150,8 +150,11 @@ e não alteram o projeto.
   os dois pilotos acima do acaso. Ela é validada deixando uma etapa de fora, e o
   resultado vale após a correção de Holm, com AUC de 0,605 a 0,777. ALO–STR é o único
   par indistinguível (AUC de 0,534).
-- **Diferenças pareadas:** ficam entre 0,03 e 0,17 s. São menores que a incerteza de
-  uma passagem isolada, por isso só aparecem quando se agregam muitas passagens.
+- **Diferenças pareadas:** no conjunto das categorias, as que têm intervalo de
+  confiança de 95% sem o zero vão de 0,04 a 0,37 s em valor absoluto (de 0,08 a 0,17 s
+  nos pares NOR–PIA, RUS–ANT e HAM–LEC). São menores que a largura mediana do intervalo
+  de incerteza temporal de cada medição naquela variável (0,28 a 0,64 s), mas podem
+  ser identificadas estatisticamente quando se agregam observações de muitos complexos.
 - **Interpretação:** os resultados são associativos; acerto do carro, pneus e evolução
   da pista não são controlados.
 
