@@ -1,8 +1,10 @@
 # Orientações para trabalhar neste projeto
 
 - Ao iniciar uma tarefa, leia [CONTEXTO_PROJETO.md](CONTEXTO_PROJETO.md) para
-  recuperar decisões, estado atual e pendências. Consulte o README e o código
-  para confirmar detalhes que possam ter mudado.
+  recuperar decisões, estado atual e pendências. Consulte o `README_DETALHADO.md`
+  (documentação técnica completa das etapas), o README e o código para confirmar
+  detalhes que possam ter mudado. `CONTEXTO_PROJETO.md` e `README_DETALHADO.md` são
+  arquivos locais, fora do Git.
 - Responda em português e explique decisões metodológicas e limitações com clareza.
 - O usuário pediu uma estrutura simples, sem testes automatizados ou smoke tests.
   Use verificações manuais e Ruff quando pertinentes, sem recriar uma suíte.
@@ -12,7 +14,9 @@
   permanecem etapas futuras enquanto não forem solicitadas.
 - Após mudanças relevantes, atualize `CONTEXTO_PROJETO.md` com decisões,
   resultados efetivamente verificados e pendências. Diferencie dados persistidos
-  de conferências feitas somente em memória.
+  de conferências feitas somente em memória. Detalhes técnicos das etapas vão para
+  o `README_DETALHADO.md`; o `README.md` público só muda quando o uso, a estrutura
+  ou os resultados principais do projeto mudam.
 - A partir da Etapa 5.1, cada nova etapa de implementação deve incluir um notebook
   próprio de validação, com nome associado à etapa e dados reais processados.
   Inclua integridade, resultados concretos, visualizações pertinentes e limitações.
